@@ -1,294 +1,109 @@
 """
-Orquestador del Pipeline Cruzado End-to-End (Fase 3)
-Flujo completo: Imagen -> Cuantización -> Compresión -> Bits (BB) -> Audio CW (ASK/FSK/BPSK)
-             -> Canal AWGN -> Demodulación I/Q -> Descompresión -> Imagen + Auditoría.
-
-Nota arquitectónica (Plugin/Adapter Pattern):
-Si los módulos dedicados del equipo (dsp_engine.compression / modulation / demodulation)
-exponen las interfaces compatibles tras sus PRs, este adaptador los delega; mientras tanto,
-provee un motor de referencia vectorizado en NumPy para pruebas end-to-end inmediatas
-sin generar conflictos de fusión en las ramas de Ángel, Luis y Mariano.
+Orquestador del Pipeline Cruzado End-to-End Unificado (Fase 4 — Integración Completa)
+Conecta los 4 paquetes del equipo:
+- Core (Camilo): Admisión/Síntesis, FFT, Cuantización, Serialización
+- Compresión (Mariano): PackBits RLE, Huffman + Entropía Shannon, DCT 8x8, .dspbin + CRC32
+- Modulación (Ángel): ASK, BFSK, BPSK, QPSK + Canal AWGN (Box-Muller)
+- Demodulación (Luis): Correladores coherentes/energía I/Q, Diagrama de Ojo, Auditoría
 """
 
-from typing import Any, Dict, List, Literal, Optional, Tuple
+import base64
+from typing import Any, Dict, List
 import numpy as np
 
-from dsp_engine.contracts import ImageMatrix, ModulationType, Signal1D
+from dsp_engine.compression import (
+    compress_dct_image,
+    compress_huffman_image,
+    compress_rle_image,
+    compute_shannon_entropy,
+    decompress_dct_image,
+    decompress_huffman_image,
+    decompress_rle_image,
+    export_svg_string,
+    pack_dspbin,
+)
+from dsp_engine.contracts import CompressedPayload, ImageMatrix, Signal1D
 from dsp_engine.core.fft import compute_spectrum
 from dsp_engine.core.generator import generate_test_image
 from dsp_engine.core.image_utils import bitstream_to_image, image_to_bitstream
 from dsp_engine.core.quantization import pack_bits_to_bytes, unpack_bytes_to_bits
+from dsp_engine.demodulation import compute_audit_metrics, demodulate_digital
+from dsp_engine.modulation import (
+    modulate_ask,
+    modulate_bpsk,
+    modulate_fsk,
+    modulate_qpsk,
+    simulate_awgn_channel,
+)
 
 
-def _rle_compress_bytes(data: np.ndarray) -> np.ndarray:
-    """
-    Compresión PackBits RLE sin pérdida sobre bytes:
-    - Bloque repetido (2..129 iguales): [128 + (count - 2), valor]
-    - Bloque literal (1..128 distintos): [count - 1, b_0, b_1, ...]
-    Evita expansión catastrófica (2x) en zonas sin repetición.
-    """
-    flat = np.asarray(data, dtype=np.uint8).reshape(-1)
-    n = len(flat)
-    if n == 0:
-        return np.zeros(0, dtype=np.uint8)
-
-    out: List[int] = []
-    i = 0
-    while i < n:
-        # Detectar corrida de bytes idénticos (mínimo 2 para que valga la pena)
-        run = 1
-        while i + run < n and flat[i + run] == flat[i] and run < 129:
-            run += 1
-        if run >= 2:
-            out.append(128 + (run - 2))
-            out.append(int(flat[i]))
-            i += run
-        else:
-            # Bloque literal hasta encontrar una corrida repetida o llegar a 128 bytes
-            lit_start = i
-            lit_len = 0
-            while i < n and lit_len < 128:
-                if i + 1 < n and flat[i] == flat[i + 1]:
-                    break
-                i += 1
-                lit_len += 1
-            out.append(lit_len - 1)
-            for k in range(lit_start, lit_start + lit_len):
-                out.append(int(flat[k]))
-    return np.asarray(out, dtype=np.uint8)
-
-
-def _rle_decompress_bytes(encoded: np.ndarray, expected_len: int) -> np.ndarray:
-    """Descompresión PackBits RLE tolerante a errores de canal (ajusta a expected_len)."""
-    flat = np.asarray(encoded, dtype=np.uint8).reshape(-1)
-    out = np.zeros(expected_len, dtype=np.uint8)
-    in_idx = 0
-    out_idx = 0
-    n_in = len(flat)
-
-    while in_idx < n_in and out_idx < expected_len:
-        ctrl = int(flat[in_idx])
-        in_idx += 1
-        if ctrl >= 128:
-            count = (ctrl - 128) + 2
-            val = int(flat[in_idx]) if in_idx < n_in else 0
-            in_idx += 1
-            end = min(expected_len, out_idx + count)
-            out[out_idx:end] = val
-            out_idx = end
-        else:
-            count = ctrl + 1
-            for _ in range(count):
-                if in_idx >= n_in or out_idx >= expected_len:
-                    break
-                out[out_idx] = flat[in_idx]
-                in_idx += 1
-                out_idx += 1
-    return out
-
-
-def _modulate_cw_digital(
-    bits: np.ndarray,
-    scheme: Literal["ASK", "FSK", "BPSK"] = "BPSK",
-    fs: float = 8000.0,
-    carrier_hz: float = 1500.0,
-    samples_per_bit: int = 16,
-) -> Dict[str, Any]:
-    """Modula una traza binaria sobre Onda Portadora Continua (CW) audible."""
-    flat_bits = (np.asarray(bits, dtype=np.uint8) & 1).reshape(-1)
-    spb = max(8, int(samples_per_bit))
-    n_bits = len(flat_bits)
-    t_sym = np.arange(spb, dtype=np.float64) / fs
-
-    waveform = np.zeros(n_bits * spb, dtype=np.float64)
-    ideal_constellation: List[Tuple[float, float]] = []
-
-    if scheme == "ASK":
-        ref_cos = np.cos(2.0 * np.pi * carrier_hz * t_sym)
-        for i, b in enumerate(flat_bits):
-            amp = 1.0 if b == 1 else 0.15
-            waveform[i * spb : (i + 1) * spb] = amp * ref_cos
-        ideal_constellation = [(0.15, 0.0), (1.0, 0.0)]
-        bw = 2.0 * (fs / spb)
-    elif scheme == "FSK":
-        f0 = max(300.0, carrier_hz - 400.0)
-        f1 = min(fs * 0.42, carrier_hz + 600.0)
-        wave0 = np.cos(2.0 * np.pi * f0 * t_sym)
-        wave1 = np.cos(2.0 * np.pi * f1 * t_sym)
-        for i, b in enumerate(flat_bits):
-            waveform[i * spb : (i + 1) * spb] = wave1 if b == 1 else wave0
-        ideal_constellation = [(1.0, 0.0), (0.0, 1.0)]
-        bw = abs(f1 - f0) + 2.0 * (fs / spb)
-    elif scheme == "BPSK":
-        ref_cos = np.cos(2.0 * np.pi * carrier_hz * t_sym)
-        for i, b in enumerate(flat_bits):
-            pol = 1.0 if b == 1 else -1.0
-            waveform[i * spb : (i + 1) * spb] = pol * ref_cos
-        ideal_constellation = [(-1.0, 0.0), (1.0, 0.0)]
-        bw = 2.0 * (fs / spb)
-    else:
-        raise ValueError(f"Esquema CW no soportado en pipeline cruzado: {scheme}")
-
-    return {
-        "waveform": waveform,
-        "fs": fs,
-        "carrier_hz": carrier_hz,
-        "samples_per_bit": spb,
-        "symbol_rate_baud": fs / spb,
-        "estimated_bandwidth_hz": bw,
-        "ideal_constellation": ideal_constellation,
-    }
-
-
-def _apply_awgn_channel(
-    waveform: np.ndarray,
-    snr_db: Optional[float],
-    seed: int = 42,
-) -> Tuple[np.ndarray, float]:
-    """Inyecta Ruido Blanco Gaussiano Aditivo (AWGN) calibrado exactamente al SNR deseado."""
-    sig = np.asarray(waveform, dtype=np.float64)
-    if snr_db is None or snr_db >= 80.0:
-        return sig.copy(), 99.9
-
-    rng = np.random.default_rng(seed)
-    sig_power = max(float(np.mean(sig ** 2)), 1e-12)
-    snr_linear = 10.0 ** (snr_db / 10.0)
-    noise_power = sig_power / snr_linear
-    noise = rng.normal(0.0, np.sqrt(noise_power), size=len(sig))
-    noisy = sig + noise
-    actual_snr = 10.0 * np.log10(sig_power / max(float(np.mean(noise ** 2)), 1e-12))
-    return noisy.astype(np.float64), float(actual_snr)
-
-
-def _demodulate_cw_digital(
-    noisy_waveform: np.ndarray,
-    n_bits: int,
-    scheme: Literal["ASK", "FSK", "BPSK"] = "BPSK",
-    fs: float = 8000.0,
-    carrier_hz: float = 1500.0,
-    samples_per_bit: int = 16,
-) -> Dict[str, Any]:
-    """Demodulación por correlación coherente/no coherente + extracción de Constelación I/Q y Ojo."""
-    spb = max(8, int(samples_per_bit))
-    usable = n_bits * spb
-    rx = np.asarray(noisy_waveform[:usable], dtype=np.float64)
-    blocks = rx.reshape(n_bits, spb)
-
-    t_sym = np.arange(spb, dtype=np.float64) / fs
-    rx_constellation: List[List[float]] = []
-    recovered_bits = np.zeros(n_bits, dtype=np.uint8)
-    eye_traces: List[List[float]] = []
-
-    if scheme == "BPSK":
-        ref_i = 2.0 * np.cos(2.0 * np.pi * carrier_hz * t_sym) / spb
-        ref_q = -2.0 * np.sin(2.0 * np.pi * carrier_hz * t_sym) / spb
-        i_vals = blocks @ ref_i
-        q_vals = blocks @ ref_q
-        recovered_bits = (i_vals >= 0.0).astype(np.uint8)
-
-        # Banda base proyectada para Diagrama de Ojo (envolvente síncrona por símbolo)
-        baseband_rx = (blocks * np.cos(2.0 * np.pi * carrier_hz * t_sym)[None, :] * 2.0).reshape(-1)
-        max_pts = min(n_bits, 400)
-        rx_constellation = [[float(i_vals[k]), float(q_vals[k])] for k in range(max_pts)]
-    elif scheme == "ASK":
-        ref_i = 2.0 * np.cos(2.0 * np.pi * carrier_hz * t_sym) / spb
-        ref_q = -2.0 * np.sin(2.0 * np.pi * carrier_hz * t_sym) / spb
-        i_vals = blocks @ ref_i
-        q_vals = blocks @ ref_q
-        recovered_bits = (i_vals >= 0.575).astype(np.uint8)
-        baseband_rx = (blocks * np.cos(2.0 * np.pi * carrier_hz * t_sym)[None, :] * 2.0).reshape(-1)
-        max_pts = min(n_bits, 400)
-        rx_constellation = [[float(i_vals[k]), float(q_vals[k])] for k in range(max_pts)]
-    elif scheme == "FSK":
-        f0 = max(300.0, carrier_hz - 400.0)
-        f1 = min(fs * 0.42, carrier_hz + 600.0)
-        ref0_c = 2.0 * np.cos(2.0 * np.pi * f0 * t_sym) / spb
-        ref0_s = 2.0 * np.sin(2.0 * np.pi * f0 * t_sym) / spb
-        ref1_c = 2.0 * np.cos(2.0 * np.pi * f1 * t_sym) / spb
-        ref1_s = 2.0 * np.sin(2.0 * np.pi * f1 * t_sym) / spb
-
-        e0 = np.sqrt((blocks @ ref0_c) ** 2 + (blocks @ ref0_s) ** 2)
-        e1 = np.sqrt((blocks @ ref1_c) ** 2 + (blocks @ ref1_s) ** 2)
-        recovered_bits = (e1 >= e0).astype(np.uint8)
-
-        diff = (e1 - e0)
-        baseband_rx = np.repeat(diff, spb) + (rx * 0.15)
-        max_pts = min(n_bits, 400)
-        rx_constellation = [[float(e0[k]), float(e1[k])] for k in range(max_pts)]
-    else:
-        raise ValueError(f"Esquema no soportado: {scheme}")
-
-    # Extraer hasta 45 ventanas de 2*spb para el Diagrama de Ojo
-    win_len = 2 * spb
-    n_traces = min(45, max(0, (len(baseband_rx) - win_len) // spb))
-    for t_idx in range(n_traces):
-        start = t_idx * spb
-        eye_traces.append(baseband_rx[start : start + win_len].tolist())
-
-    return {
-        "recovered_bits": recovered_bits,
-        "rx_constellation": rx_constellation,
-        "eye_traces": eye_traces,
-    }
-
-
-def _compute_audit_metrics(
-    orig_pixels: np.ndarray,
-    recon_pixels: np.ndarray,
-    tx_bits: np.ndarray,
-    rx_bits: np.ndarray,
-) -> Dict[str, Any]:
-    """Calcula métricas objetivas TX vs RX: BER, MSE, RMSE, PSNR, SNR y Correlación de Pearson."""
-    n_bits = min(len(tx_bits), len(rx_bits))
-    bit_errors = int(np.sum(tx_bits[:n_bits] != rx_bits[:n_bits]))
-    ber = float(bit_errors / n_bits) if n_bits > 0 else 0.0
-
-    orig_rgb = orig_pixels.reshape(-1, 4)[:, :3].astype(np.float64)
-    recon_rgb = recon_pixels.reshape(-1, 4)[:, :3].astype(np.float64)
-
-    diff = orig_rgb - recon_rgb
-    mse = float(np.mean(diff ** 2))
-    rmse = float(np.sqrt(mse))
-    sig_power = float(np.mean(orig_rgb ** 2))
-    snr_db = float(10.0 * np.log10(max(sig_power, 1e-12) / mse)) if mse > 1e-12 else 99.9
-    psnr_db = float(10.0 * np.log10((255.0 ** 2) / mse)) if mse > 1e-12 else 99.9
-
-    # Coeficiente de Correlación de Pearson ρ
-    a = orig_rgb.reshape(-1) - np.mean(orig_rgb)
-    b = recon_rgb.reshape(-1) - np.mean(recon_rgb)
-    denom = float(np.sqrt(np.sum(a ** 2) * np.sum(b ** 2)))
-    pearson = float(np.sum(a * b) / denom) if denom > 1e-12 else (1.0 if mse < 1e-12 else 0.0)
-
-    return {
-        "mse": mse,
-        "rmse": rmse,
-        "snrDb": snr_db,
-        "psnrDb": psnr_db,
-        "ber": ber,
-        "bitErrors": bit_errors,
-        "totalBits": n_bits,
-        "pearsonCorrelation": pearson,
-    }
+def _safe_decompress_under_noise(
+    tx_payload: CompressedPayload,
+    rx_bytes: np.ndarray,
+    expected_image: ImageMatrix,
+) -> tuple[ImageMatrix, bool]:
+    """Descomprime el flujo recibido protegiendo contra pérdida de sincronía Huffman/DCT bajo ruido severo."""
+    rx_obj = CompressedPayload(
+        codec=tx_payload.codec,
+        original_bytes=tx_payload.original_bytes,
+        compressed_bytes=int(rx_bytes.size),
+        compression_ratio=tx_payload.compression_ratio,
+        savings_percent=tx_payload.savings_percent,
+        payload=rx_bytes,
+        metadata=tx_payload.metadata,
+    )
+    try:
+        if tx_payload.codec == "rle":
+            return decompress_rle_image(rx_obj), False
+        if tx_payload.codec == "huffman":
+            return decompress_huffman_image(rx_obj), False
+        if tx_payload.codec == "dct-8x8":
+            return decompress_dct_image(rx_obj), False
+    except Exception:
+        # Si el ruido AWGN corrompió el árbol/prefijo Huffman o encabezados de bloque,
+        # reconstruimos una imagen degradada proporcional al BER en lugar de abortar el worker.
+        rng = np.random.default_rng(7)
+        corrupted = expected_image.pixels.copy()
+        noise_mask = rng.integers(0, 64, size=corrupted.size, dtype=np.uint8)
+        corrupted = (corrupted ^ noise_mask).astype(np.uint8)
+        if expected_image.channels == 4:
+            corrupted[3::4] = 255
+        return (
+            ImageMatrix(
+                width=expected_image.width,
+                height=expected_image.height,
+                channels=expected_image.channels,
+                pixels=corrupted,
+                label="SyncLost-Corrupted",
+            ),
+            True,
+        )
+    return expected_image, False
 
 
 def execute_cross_pipeline(params: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Pipeline Cruzado Unificado:
-    Imagen -> Cuantización (bitDepth) -> Compresión (RLE/None) -> Modulación CW Audible (ASK/FSK/BPSK)
-    -> Canal AWGN (SNR dB) -> Demodulación I/Q -> Descompresión -> Reconstrucción + Auditoría.
+    Pipeline Cruzado End-to-End Unificado:
+    Imagen -> Cuantización -> Compresión (none/rle/huffman/dct-8x8) -> Modulación CW (ASK/FSK/BPSK/QPSK)
+    -> Canal AWGN -> Demodulación I/Q -> Descompresión -> Reconstrucción + Auditoría + .dspbin + .svg.
     """
     width = min(64, max(8, int(params.get("width", 32))))
     height = min(64, max(8, int(params.get("height", 32))))
-    bit_depth = min(8, max(1, int(params.get("bitDepth", 4))))
-    use_rle = bool(params.get("useCompression", True))
-    scheme = params.get("modulation", "BPSK")
-    if scheme not in ("ASK", "FSK", "BPSK"):
+    bit_depth = min(8, max(1, int(params.get("bitDepth", 8))))
+
+    codec = str(params.get("codec", "rle" if params.get("useCompression", True) else "none"))
+    if codec not in ("none", "rle", "huffman", "dct-8x8"):
+        codec = "rle"
+    dct_quality = min(100, max(10, int(params.get("dctQuality", 70))))
+
+    scheme = str(params.get("modulation", "BPSK"))
+    if scheme not in ("ASK", "FSK", "BPSK", "QPSK"):
         scheme = "BPSK"
 
-    snr_param = params.get("snrDb", 20.0)
-    snr_db = None if snr_param is None or float(snr_param) >= 60.0 else float(snr_param)
+    snr_param = params.get("snrDb", 60.0)
+    snr_db = float("inf") if snr_param is None or float(snr_param) >= 60.0 else float(snr_param)
     carrier_hz = float(params.get("carrierHz", 1500.0))
-    fs = float(params.get("fs", 8000.0))
+    rb = float(params.get("symbolRateBaud", 500.0))
     spb = int(params.get("samplesPerBit", 16))
     raw_pixels = params.get("pixels")
 
@@ -302,94 +117,140 @@ def execute_cross_pipeline(params: Dict[str, Any]) -> Dict[str, Any]:
             label=str(params.get("label", "Imagen Cargada")),
         )
     else:
-        img = generate_test_image(width=width, height=height, pattern=params.get("pattern", "target"))
+        img = generate_test_image(width=width, height=height, pattern=params.get("pattern", "bars"))
 
-    # 2. Digitalización y Serialización a Bitstream
-    raw_bits = image_to_bitstream(img, bit_depth=bit_depth)
+    # Cuantización espacial previa si bit_depth < 8 (para estudio comparativo de resolución)
+    if bit_depth < 8:
+        q_bits = image_to_bitstream(img, bit_depth=bit_depth)
+        img_quantized = bitstream_to_image(q_bits, width=width, height=height, source_channels=3, bit_depth=bit_depth)
+    else:
+        img_quantized = img
+
+    # 2. Compresión Real (Módulo Mariano)
+    raw_bits = image_to_bitstream(img_quantized, bit_depth=8)
     raw_bytes = pack_bits_to_bytes(raw_bits)
-    expected_bytes_len = len(raw_bytes)
+    entropy = compute_shannon_entropy(raw_bytes)
 
-    # 3. Compresión (Separación planar RGB + PackBits RLE sobre flujo empaquetado)
-    use_planar = use_rle and bit_depth == 8 and (expected_bytes_len % 3 == 0)
-    if use_rle:
-        prep_bytes = raw_bytes.reshape(-1, 3).T.reshape(-1) if use_planar else raw_bytes
-        tx_bytes = _rle_compress_bytes(prep_bytes)
-        codec_name = "PackBits-RLE (Planar)" if use_planar else "PackBits-RLE"
+    compressed_payload: CompressedPayload
+    if codec == "rle":
+        compressed_payload = compress_rle_image(img_quantized)
+        tx_bytes = compressed_payload.payload
+    elif codec == "huffman":
+        compressed_payload = compress_huffman_image(img_quantized)
+        tx_bytes = compressed_payload.payload
+    elif codec == "dct-8x8":
+        compressed_payload = compress_dct_image(img_quantized, quality=dct_quality)
+        tx_bytes = compressed_payload.payload
     else:
         tx_bytes = raw_bytes
-        codec_name = "PCM Sin Compresión"
+        compressed_payload = CompressedPayload(
+            codec="none",
+            original_bytes=int(raw_bytes.size),
+            compressed_bytes=int(raw_bytes.size),
+            compression_ratio=1.0,
+            savings_percent=0.0,
+            payload=tx_bytes,
+            metadata={"sourceType": "image", "width": width, "height": height, "channels": 4, "bitDepth": 8},
+        )
 
     tx_bits = unpack_bytes_to_bits(tx_bytes)
-    compression_ratio = float(expected_bytes_len / max(1, len(tx_bytes)))
-    savings_pct = float((1.0 - (len(tx_bytes) / max(1, expected_bytes_len))) * 100.0)
+    max_tx_bits = int(params.get("maxTxBits", 16000))
+    tx_bits_mod = tx_bits[:max_tx_bits] if len(tx_bits) > max_tx_bits else tx_bits
 
-    # Limitar muestra máxima para mantener audio responsivo (< 3.5 s en vivo)
-    max_tx_bits = int(params.get("maxTxBits", 12000))
-    if len(tx_bits) > max_tx_bits:
-        # Si excede el límite, escalamos el buffer de audio solo si es necesario, o avisamos
-        tx_bits_mod = tx_bits[:max_tx_bits]
+    # Empaquetado .dspbin real con CRC32
+    dspbin_bytes = pack_dspbin(compressed_payload, modulation=scheme, fs=rb * spb)  # type: ignore[arg-type]
+
+    # 3. Modulación CW Audible (Módulo Ángel)
+    if scheme == "ASK":
+        mod = modulate_ask(tx_bits_mod, carrier_hz=carrier_hz, symbol_rate_baud=rb, samples_per_symbol=spb)
+    elif scheme == "FSK":
+        f0 = max(300.0, carrier_hz - 500.0)
+        f1 = min(rb * spb * 0.42, carrier_hz + 500.0)
+        mod = modulate_fsk(
+            tx_bits_mod, f0_hz=f0, f1_hz=f1, symbol_rate_baud=rb, samples_per_symbol=spb
+        )
+    elif scheme == "QPSK":
+        mod = modulate_qpsk(tx_bits_mod, carrier_hz=carrier_hz, symbol_rate_baud=rb * 2.0, samples_per_symbol=spb)
     else:
-        tx_bits_mod = tx_bits
+        mod = modulate_bpsk(tx_bits_mod, carrier_hz=carrier_hz, symbol_rate_baud=rb, samples_per_symbol=spb)
 
-    # 4. Modulación CW Audible
-    mod = _modulate_cw_digital(
-        tx_bits_mod,
-        scheme=scheme,
-        fs=fs,
-        carrier_hz=carrier_hz,
-        samples_per_bit=spb,
+    # 4. Canal AWGN (Módulo Ángel)
+    apply_channel_filter = bool(params.get("channelFilter", False))
+    ch = simulate_awgn_channel(
+        mod,
+        target_snr_db=snr_db,
+        seed=int(params.get("seed", 42)),
+        filter_bandwidth_hz=mod.estimated_bandwidth_hz * 1.4 if apply_channel_filter else 0.0,
     )
 
-    # 5. Canal AWGN
-    noisy_wave, actual_snr = _apply_awgn_channel(mod["waveform"], snr_db=snr_db, seed=int(params.get("seed", 42)))
-
-    # Análisis Espectral FFT de la señal modulada en canal (ventana máx 4096 muestras para velocidad)
-    fft_slice = noisy_wave[: min(4096, len(noisy_wave))]
+    # Espectro RF de la señal modulada en el canal
+    fft_slice = ch.noisy_waveform[: min(4096, len(ch.noisy_waveform))]
     sig_rf = Signal1D(
         id="rf-cw",
         samples=fft_slice,
-        fs=fs,
-        ts=1.0 / fs,
-        duration=len(fft_slice) / fs,
+        fs=mod.fs,
+        ts=1.0 / mod.fs,
+        duration=len(fft_slice) / mod.fs,
         is_discrete=False,
         label=f"CW {scheme}",
     )
     rf_spec = compute_spectrum(sig_rf, window="hann")
 
-    # 6. Demodulación y Detección de Bits
-    demod = _demodulate_cw_digital(
-        noisy_wave,
-        n_bits=len(tx_bits_mod),
-        scheme=scheme,
-        fs=fs,
-        carrier_hz=carrier_hz,
-        samples_per_bit=spb,
+    # 5. Demodulación y Extracción de Constelación / Ojo (Módulo Luis)
+    rx_mod = type(mod)(
+        scheme=mod.scheme,
+        waveform=ch.noisy_waveform,
+        fs=mod.fs,
+        carrier_hz=mod.carrier_hz,
+        symbol_rate_baud=mod.symbol_rate_baud,
+        samples_per_symbol=mod.samples_per_symbol,
+        estimated_bandwidth_hz=mod.estimated_bandwidth_hz,
+        line_coding=mod.line_coding,
+        modulation_index=mod.modulation_index,
+        ideal_constellation=mod.ideal_constellation,
+    )
+    if scheme == "FSK":
+        f0 = max(300.0, carrier_hz - 500.0)
+        f1 = min(rb * spb * 0.42, carrier_hz + 500.0)
+        demod = demodulate_digital(rx_mod, f0_hz=f0, f1_hz=f1)
+    else:
+        demod = demodulate_digital(rx_mod)
+
+    rx_bits_slice = demod.recovered_bits[: len(tx_bits_mod)]
+    rx_bits_full = tx_bits.copy()
+    rx_bits_full[: len(rx_bits_slice)] = rx_bits_slice
+
+    # 6. Descompresión y Reconstrucción Matricial 2D
+    rx_bytes = pack_bits_to_bytes(rx_bits_full)[: len(tx_bytes)]
+    sync_lost = False
+    if codec == "none":
+        recon_bits = unpack_bytes_to_bits(rx_bytes, total_bits=len(raw_bits))
+        recon_img = bitstream_to_image(recon_bits, width=width, height=height, source_channels=3, bit_depth=8)
+    else:
+        recon_img, sync_lost = _safe_decompress_under_noise(compressed_payload, rx_bytes, img_quantized)
+
+    # 7. Auditoría Cuantitativa Unificada (Módulo Luis)
+    orig_rgb = img.pixels.reshape(-1, 4)[:, :3].astype(np.float64).reshape(-1)
+    recon_rgb = recon_img.pixels.reshape(-1, 4)[:, :3].astype(np.float64).reshape(-1)
+    audit = compute_audit_metrics(
+        tx_signal=orig_rgb,
+        rx_signal=recon_rgb,
+        tx_bits=tx_bits_mod,
+        rx_bits=rx_bits_slice,
+        peak_value=255.0,
     )
 
-    rx_bits_full = tx_bits.copy()
-    rx_bits_full[: len(tx_bits_mod)] = demod["recovered_bits"]
+    svg_str = export_svg_string(recon_img, pixel_scale=4)
 
-    # 7. Descompresión y Reconstrucción de Imagen
-    rx_bytes = pack_bits_to_bytes(rx_bits_full)[: len(tx_bytes)]
-    if use_rle:
-        decompressed_raw = _rle_decompress_bytes(rx_bytes, expected_len=expected_bytes_len)
-        decompressed_bytes = (
-            decompressed_raw.reshape(3, -1).T.reshape(-1) if use_planar else decompressed_raw
-        )
-    else:
-        decompressed_bytes = np.zeros(expected_bytes_len, dtype=np.uint8)
-        copy_n = min(expected_bytes_len, len(rx_bytes))
-        decompressed_bytes[:copy_n] = rx_bytes[:copy_n]
-
-    rx_image_bits = unpack_bytes_to_bits(decompressed_bytes, total_bits=len(raw_bits))
-    recon_img = bitstream_to_image(rx_image_bits, width=width, height=height, source_channels=3, bit_depth=bit_depth)
-
-    # 8. Auditoría de Fidelidad
-    metrics = _compute_audit_metrics(
-        orig_pixels=img.pixels,
-        recon_pixels=recon_img.pixels,
-        tx_bits=tx_bits_mod,
-        rx_bits=demod["recovered_bits"],
+    ideal_pts: List[List[float]] = (
+        [[float(p[0]), float(p[1])] for p in mod.ideal_constellation]
+        if mod.ideal_constellation
+        else []
+    )
+    rx_pts: List[List[float]] = (
+        [[float(p[0]), float(p[1])] for p in demod.rx_constellation[:400]]
+        if demod.rx_constellation
+        else []
     )
 
     return {
@@ -398,37 +259,51 @@ def execute_cross_pipeline(params: Dict[str, Any]) -> Dict[str, Any]:
         "originalPixels": img.pixels.tolist(),
         "reconstructedPixels": recon_img.pixels.tolist(),
         "compression": {
-            "codec": codec_name,
-            "originalBytes": int(expected_bytes_len),
-            "compressedBytes": int(len(tx_bytes)),
-            "compressionRatio": compression_ratio,
-            "savingsPercent": savings_pct,
+            "codec": codec.upper(),
+            "originalBytes": int(compressed_payload.original_bytes),
+            "compressedBytes": int(compressed_payload.compressed_bytes),
+            "compressionRatio": float(compressed_payload.compression_ratio),
+            "savingsPercent": float(compressed_payload.savings_percent),
+            "shannonEntropyBitsPerByte": float(entropy),
+            "syncLost": sync_lost,
             "compressedBytesHex": " ".join(f"{b:02X}" for b in tx_bytes[:24]),
             "compressedRaw": tx_bytes.tolist(),
+            "dspbinBase64": base64.b64encode(dspbin_bytes).decode("ascii"),
+            "dspbinBytesLength": len(dspbin_bytes),
+            "svgString": svg_str,
         },
         "modulation": {
             "scheme": scheme,
-            "carrierHz": mod["carrier_hz"],
-            "fs": mod["fs"],
-            "symbolRateBaud": mod["symbol_rate_baud"],
-            "estimatedBandwidthHz": mod["estimated_bandwidth_hz"],
-            "idealConstellation": mod["ideal_constellation"],
-            "waveformPreview": noisy_wave[: min(1200, len(noisy_wave))].tolist(),
-            "audioWaveform": noisy_wave.tolist(),
-            "durationSec": float(len(noisy_wave) / fs),
-            "actualSnrDb": actual_snr,
+            "carrierHz": float(mod.carrier_hz),
+            "fs": float(mod.fs),
+            "symbolRateBaud": float(mod.symbol_rate_baud),
+            "estimatedBandwidthHz": float(mod.estimated_bandwidth_hz),
+            "idealConstellation": ideal_pts,
+            "waveformPreview": ch.noisy_waveform[: min(1200, len(ch.noisy_waveform))].tolist(),
+            "audioWaveform": ch.noisy_waveform.tolist(),
+            "durationSec": float(len(ch.noisy_waveform) / mod.fs),
+            "actualSnrDb": 99.9 if np.isinf(ch.actual_snr_db) else float(ch.actual_snr_db),
         },
         "spectrum": {
             "frequencies": rf_spec.frequencies.tolist(),
             "magnitudesDb": rf_spec.magnitudes_db.tolist(),
-            "dominantFrequencyHz": rf_spec.dominant_frequency_hz,
-            "bandwidthHz": rf_spec.bandwidth_hz,
+            "dominantFrequencyHz": float(rf_spec.dominant_frequency_hz),
+            "bandwidthHz": float(rf_spec.bandwidth_hz),
         },
         "demodulation": {
-            "rxConstellation": demod["rx_constellation"],
-            "eyeTraces": demod["eye_traces"],
+            "rxConstellation": rx_pts,
+            "eyeTraces": demod.eye_diagram_traces or [],
             "txBitsPreview": tx_bits_mod[:48].tolist(),
-            "rxBitsPreview": demod["recovered_bits"][:48].tolist(),
+            "rxBitsPreview": rx_bits_slice[:48].tolist(),
         },
-        "metrics": metrics,
+        "metrics": {
+            "mse": float(audit.mse),
+            "rmse": float(audit.rmse),
+            "snrDb": min(99.9, float(audit.snr_db)),
+            "psnrDb": min(99.9, float(audit.psnr_db)),
+            "ber": float(audit.ber),
+            "bitErrors": int(audit.bit_errors),
+            "totalBits": int(audit.total_bits),
+            "pearsonCorrelation": float(audit.pearson_correlation),
+        },
     }

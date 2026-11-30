@@ -12,6 +12,23 @@ from dsp_engine.demodulation.filters import lowpass_filter
 
 _DIGITAL_SCHEMES = ("BB", "ASK", "FSK", "BPSK", "QPSK")
 _GRAY_BITS: Tuple[Tuple[int, int], ...] = ((0, 0), (0, 1), (1, 1), (1, 0))
+_CARTESIAN_QPSK_BITS: Tuple[Tuple[int, int], ...] = ((0, 0), (0, 1), (1, 0), (1, 1))
+
+
+def _is_cartesian_qpsk_constellation(points: NDArray[np.float64]) -> bool:
+    """Detecta constelación cartesiana ordenada (-,-), (-,+), (+,-), (+,+) usada por modulate_qpsk."""
+    if points.shape != (4, 2):
+        return False
+    return bool(
+        points[0, 0] < 0.0
+        and points[0, 1] < 0.0
+        and points[1, 0] < 0.0
+        and points[1, 1] > 0.0
+        and points[2, 0] > 0.0
+        and points[2, 1] < 0.0
+        and points[3, 0] > 0.0
+        and points[3, 1] > 0.0
+    )
 
 
 def _validate_positive_int(value: int, name: str) -> int:
@@ -297,6 +314,7 @@ def demodulate_qpsk(modulated: ModulatedSignal, phase_rad: float = 0.0) -> Demod
 
     i_values, q_values = _carrier_correlation(samples, sps, num_symbols, fs, carrier, phase_rad)
     ideal = modulated.ideal_constellation
+    bit_table = _GRAY_BITS
     if ideal is None:
         i_positive = i_values >= 0.0
         q_positive = q_values >= 0.0
@@ -309,11 +327,13 @@ def demodulate_qpsk(modulated: ModulatedSignal, phase_rad: float = 0.0) -> Demod
         points = np.asarray(ideal, dtype=np.float64).reshape(-1, 2)
         if points.shape[0] == 0:
             raise ValueError("ideal_constellation no puede estar vacía.")
+        if _is_cartesian_qpsk_constellation(points):
+            bit_table = _CARTESIAN_QPSK_BITS
         vectors = np.column_stack((i_values, q_values))
         distances = np.sum((vectors[:, None, :] - points[None, :, :]) ** 2, axis=2)
         indices = np.argmin(distances, axis=1)
 
-    pairs = np.asarray([_GRAY_BITS[int(index) % 4] for index in indices], dtype=np.uint8)
+    pairs = np.asarray([bit_table[int(index) % 4] for index in indices], dtype=np.uint8)
     bits = pairs.reshape(-1)
     i_wave, _ = _filtered_baseband(modulated, samples, fs, phase_rad)
     constellation = [(float(i), float(q)) for i, q in zip(i_values, q_values)]

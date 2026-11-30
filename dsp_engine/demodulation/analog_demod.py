@@ -5,10 +5,26 @@ from typing import Dict, Literal, Optional, cast
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import signal
 
 from dsp_engine.contracts import DemodulationOutput, ModulatedSignal
 from dsp_engine.demodulation.filters import lowpass_filter
+
+
+def _hilbert_analytic(x: NDArray[np.float64]) -> NDArray[np.complex128]:
+    """Señal analítica discreta vía FFT (equivalente exacto a scipy.signal.hilbert en NumPy puro)."""
+    n = x.size
+    if n == 0:
+        return np.empty(0, dtype=np.complex128)
+    spectrum = np.fft.fft(x)
+    h = np.zeros(n, dtype=np.float64)
+    if n % 2 == 0:
+        h[0] = 1.0
+        h[n // 2] = 1.0
+        h[1 : n // 2] = 2.0
+    else:
+        h[0] = 1.0
+        h[1 : (n + 1) // 2] = 2.0
+    return np.fft.ifft(spectrum * h).astype(np.complex128)
 
 AnalogMethod = Literal["hilbert", "rectifier"]
 _ANALOG_SCHEMES = ("AM-LC", "AM-SC", "FM")
@@ -63,7 +79,7 @@ def _default_cutoff(modulated: ModulatedSignal, fs: float, mode: str) -> float:
     if not math.isfinite(bandwidth) or bandwidth <= 0.0:
         rate = float(modulated.symbol_rate_baud)
         bandwidth = rate if math.isfinite(rate) and rate > 0.0 else 0.2 * fs
-    cutoff = 0.5 * bandwidth
+    cutoff = 0.75 * bandwidth
     if mode == "am":
         carrier = abs(float(modulated.carrier_hz))
         if math.isfinite(carrier) and carrier > 0.0:
@@ -119,7 +135,7 @@ def demodulate_am_envelope(
     order = _validate_filter_order(filter_order)
 
     if method_value == "hilbert":
-        envelope = np.abs(signal.hilbert(samples)).astype(np.float64)
+        envelope = np.abs(_hilbert_analytic(samples)).astype(np.float64)
         recovered = _remove_dc(envelope)
         if cutoff_hz is not None:
             cutoff = _resolve_cutoff(modulated, cutoff_hz, fs, "am")
@@ -181,7 +197,7 @@ def demodulate_fm(
         if not math.isfinite(deviation) or deviation <= 0.0:
             raise ValueError(f"Desviación de frecuencia inválida: {freq_deviation_hz} Hz.")
 
-    analytic = signal.hilbert(samples)
+    analytic = _hilbert_analytic(samples)
     phase = np.unwrap(np.angle(analytic)).astype(np.float64)
     instantaneous = (fs / (2.0 * np.pi)) * np.diff(phase) - carrier
     if instantaneous.size == 0:

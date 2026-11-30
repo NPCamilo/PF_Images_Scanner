@@ -45,6 +45,7 @@ import dsp_engine.bridge as bridge
 const ACTION_MAP = {
   runCoreDemo: 'run_core_pipeline_demo',
   runAudioScan: 'run_audio_signal_scan',
+  runAnalogTransceiver: 'run_analog_transceiver',
   runImageScan: 'run_image_scan',
   runBitstreamScan: 'run_bitstream_scan',
   runCrossPipeline: 'run_cross_pipeline',

@@ -14,9 +14,9 @@ import math
 from typing import Optional, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
-from scipy import signal as sp_signal
 
 from dsp_engine.contracts import ChannelOutput, ModulatedSignal, Signal1D
+from dsp_engine.demodulation.filters import bandpass_filter, lowpass_filter
 
 
 def generate_box_muller_noise(
@@ -73,25 +73,23 @@ def _apply_channel_bandwidth_filter(
     center_freq_hz: float = 0.0,
     order: int = 4,
 ) -> NDArray[np.float64]:
-    """Filtro digital Butterworth (SOS con fase cero filtfilt) limitador de ancho de banda del canal."""
+    """Filtro digital Butterworth (SOS con fase cero en NumPy puro) limitador de ancho de banda."""
     nyquist = fs / 2.0
-    if nyquist <= 0.0:
+    if nyquist <= 0.0 or waveform.size < 4:
         return waveform
 
     bw = float(filter_bandwidth_hz)
     fc = float(center_freq_hz)
 
     if fc > 0.0:
-        low = max(0.01 * nyquist, fc - bw / 2.0)
-        high = min(0.99 * nyquist, fc + bw / 2.0)
-        if low >= high:
+        low = max(1e-3, fc - bw / 2.0)
+        high = min(nyquist * 0.995, fc + bw / 2.0)
+        if low >= high or low >= nyquist:
             return waveform
-        sos = sp_signal.butter(order, [low / nyquist, high / nyquist], btype="bandpass", output="sos")
-    else:
-        cutoff = min(0.99 * nyquist, max(0.01 * nyquist, bw))
-        sos = sp_signal.butter(order, cutoff / nyquist, btype="lowpass", output="sos")
+        return bandpass_filter(waveform, low, high, fs, order=order)
 
-    return sp_signal.sosfiltfilt(sos, waveform).astype(np.float64)
+    cutoff = min(nyquist * 0.995, max(1e-3, bw))
+    return lowpass_filter(waveform, cutoff, fs, order=order)
 
 
 def simulate_awgn_channel(

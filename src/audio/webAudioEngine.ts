@@ -18,6 +18,37 @@ function getAudioContext(): AudioContext {
   return sharedCtx;
 }
 
+let sfxEnabled = true;
+let lastTickAt = 0;
+
+export function setUiSfxEnabled(enabled: boolean): void {
+  sfxEnabled = enabled;
+}
+
+/** Micro-clic táctil opcional al girar perillas o cambiar modos (Teenage Engineering feel) */
+export function playUiTick(freqHz = 920): void {
+  if (!sfxEnabled || typeof window === 'undefined') return;
+  const nowMs = performance.now();
+  if (nowMs - lastTickAt < 35) return;
+  lastTickAt = nowMs;
+  try {
+    const ctx = getAudioContext();
+    if (ctx.state !== 'running') return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freqHz, ctx.currentTime);
+    gain.gain.setValueAtTime(0.025, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.018);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.02);
+  } catch {
+    // Ignorar si aún no hay gesto del usuario
+  }
+}
+
 export async function playSignalAudio(samples: number[], fs: number): Promise<void> {
   if (samples.length === 0 || fs <= 0) return;
   const ctx = getAudioContext();

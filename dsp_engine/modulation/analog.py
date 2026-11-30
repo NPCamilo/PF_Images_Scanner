@@ -10,11 +10,13 @@ Implementa los moduladores analógicos sobre portadora continua:
 Garantiza traslación espectral hacia +-fc y cumplimiento del contrato ModulatedSignal.
 """
 
+import math
 from typing import Optional, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
 
 from dsp_engine.contracts import ModulatedSignal, Signal1D
+from dsp_engine.core.fft import compute_spectrum
 
 
 def compute_carson_bandwidth(frequency_deviation_hz: float, message_f_max_hz: float) -> float:
@@ -30,6 +32,21 @@ def compute_carson_bandwidth(frequency_deviation_hz: float, message_f_max_hz: fl
     return float(2.0 * (frequency_deviation_hz + message_f_max_hz))
 
 
+def _estimate_spectral_fmax(samples: NDArray[np.float64], sample_rate: float) -> float:
+    """Estima f_max espectral al 99% de energía para evitar frecuencias arbitrarias."""
+    sig = Signal1D(
+        id="am-fm-est",
+        samples=samples,
+        fs=sample_rate,
+        ts=1.0 / sample_rate,
+        duration=samples.size / sample_rate,
+        is_discrete=False,
+        label="Estimation",
+    )
+    fmax = float(compute_spectrum(sig, window="hann", energy_threshold=0.99).f_max_hz)
+    return max(1.0, min(fmax, sample_rate * 0.45))
+
+
 def _extract_samples_and_fs(
     signal: Union[Signal1D, NDArray[np.float64], list],
     fs: Optional[float] = None,
@@ -39,25 +56,31 @@ def _extract_samples_and_fs(
     if isinstance(signal, Signal1D):
         samples = np.asarray(signal.samples, dtype=np.float64)
         sample_rate = float(signal.fs)
+        if samples.size == 0:
+            raise ValueError("La señal moduladora no puede estar vacía.")
+        if not math.isfinite(sample_rate) or sample_rate <= 0.0:
+            raise ValueError(f"Frecuencia de muestreo inválida: {sample_rate} Hz.")
         if message_f_max_hz is not None:
             fm = float(message_f_max_hz)
         elif "frequency_hz" in signal.metadata:
             fm = float(signal.metadata["frequency_hz"])
         else:
-            # Estimación preliminar: frecuencia Nyquist / 8 o espectro
-            fm = max(1.0, sample_rate / 16.0)
+            fm = _estimate_spectral_fmax(samples, sample_rate)
     else:
         samples = np.asarray(signal, dtype=np.float64).ravel()
-        if fs is None or fs <= 0.0:
+        if samples.size == 0:
+            raise ValueError("La señal moduladora no puede estar vacía.")
+        if fs is None or not math.isfinite(float(fs)) or float(fs) <= 0.0:
             raise ValueError("Debe especificarse una frecuencia de muestreo fs > 0 cuando se pasa un arreglo.")
         sample_rate = float(fs)
-        fm = float(message_f_max_hz) if message_f_max_hz is not None and message_f_max_hz > 0.0 else max(1.0, sample_rate / 16.0)
+        fm = (
+            float(message_f_max_hz)
+            if message_f_max_hz is not None
+            else _estimate_spectral_fmax(samples, sample_rate)
+        )
 
-    if samples.size == 0:
-        raise ValueError("La señal moduladora no puede estar vacía.")
-
-    if sample_rate <= 0.0:
-        raise ValueError(f"Frecuencia de muestreo inválida: {sample_rate} Hz.")
+    if not math.isfinite(fm) or fm <= 0.0:
+        raise ValueError(f"Frecuencia máxima del mensaje inválida: {fm} Hz.")
 
     return samples, sample_rate, fm
 
@@ -231,8 +254,10 @@ def modulate_fm(
     n = samples.size
     t = np.arange(n, dtype=np.float64) * ts
 
-    # Integración numérica acumulada con paso rectangular
-    phase_integral = np.cumsum(m_n) * ts
+    # Integración numérica iniciando exactamente en 0.0 en t=0
+    phase_integral = np.zeros(n, dtype=np.float64)
+    if n > 1:
+        phase_integral[1:] = np.cumsum(m_n[:-1]) * ts
     instantaneous_phase = 2.0 * np.pi * carrier_hz * t + 2.0 * np.pi * frequency_deviation_hz * phase_integral + carrier_phase_rad
     waveform = carrier_amplitude * np.cos(instantaneous_phase)
 
