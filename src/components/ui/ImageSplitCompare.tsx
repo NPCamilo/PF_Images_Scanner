@@ -13,12 +13,15 @@ interface ImageSplitCompareProps {
   rightCanvasRefExternal?: React.RefObject<HTMLCanvasElement | null>;
 }
 
-/** Aplica dithering 1-bit Atkinson sobre una copia RGBA para vista retro-digital (Ditther skill) */
+/** Aplica dithering 1-bit Atkinson sobre una copia RGBA para vista retro-digital */
 function applyAtkinsonDitherRgba(rgba: Uint8ClampedArray, w: number, h: number): Uint8ClampedArray {
   const buf = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
     const base = i * 4;
-    buf[i] = 0.299 * (rgba[base] ?? 0) + 0.587 * (rgba[base + 1] ?? 0) + 0.114 * (rgba[base + 2] ?? 0);
+    buf[i] =
+      0.299 * (rgba[base] ?? 0) +
+      0.587 * (rgba[base + 1] ?? 0) +
+      0.114 * (rgba[base + 2] ?? 0);
   }
   const out = new Uint8ClampedArray(rgba.length);
   for (let y = 0; y < h; y++) {
@@ -30,8 +33,8 @@ function applyAtkinsonDitherRgba(rgba: Uint8ClampedArray, w: number, h: number):
 
       const outBase = i * 4;
       out[outBase] = newVal;
-      out[outBase + 1] = newVal === 255 ? 245 : 10;
-      out[outBase + 2] = newVal === 255 ? 225 : 14;
+      out[outBase + 1] = newVal === 255 ? 245 : 12;
+      out[outBase + 2] = newVal === 255 ? 228 : 16;
       out[outBase + 3] = 255;
 
       const offsets: [number, number][] = [
@@ -54,8 +57,7 @@ function applyAtkinsonDitherRgba(rgba: Uint8ClampedArray, w: number, h: number):
 }
 
 /**
- * Comparador Split-Wipe arrastrable estilo NVIDIA Playground.
- * Permite deslizar en vivo sobre Original vs. Reconstruida (+ modo Atkinson Dither 1-bit).
+ * Comparador Split-Wipe abierto sin caja pesada exterior.
  */
 export function ImageSplitCompare({
   leftPixels,
@@ -109,47 +111,69 @@ export function ImageSplitCompare({
   };
 
   return (
-    <div className="double-bezel-shell">
-      <div className="double-bezel-core p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-mono text-[11px]">
-            <span className="rounded-md bg-cyan-500/15 px-2 py-0.5 text-cyan-300">
-              {leftLabel}
-            </span>
-            <span className="text-zinc-600">↔</span>
-            <span className="rounded-md bg-[#ff5500]/15 px-2 py-0.5 text-[#ff884d]">
-              {ditherPreview ? 'Atkinson 1-bit Dither' : rightLabel}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setDitherPreview((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-wider transition active:scale-[0.98] ${
-              ditherPreview
-                ? 'border-[#ff5500]/50 bg-[#ff5500]/15 text-[#ff884d]'
-                : 'border-white/10 bg-zinc-950 text-zinc-400 hover:border-white/25 hover:text-zinc-200'
-            }`}
-          >
-            <Sparkles className="h-3 w-3" />
-            {ditherPreview ? 'Ver Color Real' : 'Modo 1-Bit Dither'}
-          </button>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3 text-xs font-medium">
+          <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+            <span className="h-2.5 w-2.5 rounded-xs bg-[var(--tx-color)]" aria-hidden="true" />
+            {leftLabel}
+          </span>
+          <span className="text-[var(--text-secondary)]" aria-hidden="true">
+            ↔
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+            <span className="h-2.5 w-2.5 rounded-xs bg-[var(--rx-stroke)]" aria-hidden="true" />
+            {ditherPreview ? 'Atkinson 1-bit Dither' : rightLabel}
+          </span>
+          <span className="font-mono text-xs text-[var(--text-secondary)]">
+            {width}×{height} px
+          </span>
         </div>
 
+        <button
+          type="button"
+          onClick={() => setDitherPreview((v) => !v)}
+          aria-pressed={ditherPreview}
+          className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors active:scale-[0.98] ${
+            ditherPreview
+              ? 'border-[var(--accent)] bg-[#ff6b1a] font-semibold text-[#09090b]'
+              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          {ditherPreview ? 'Ver Color Real' : 'Modo 1-Bit Dither'}
+        </button>
+      </div>
+
+      <div className="flex justify-center rounded-xl bg-[var(--surface-elevated)]/70 p-4 sm:p-5">
         <div
           ref={containerRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Deslizador de comparación entre imagen original y reconstruida"
+          aria-valuemin={4}
+          aria-valuemax={96}
+          aria-valuenow={Math.round(splitPct)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setSplitPct((v) => Math.max(4, v - 5));
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              setSplitPct((v) => Math.min(96, v + 5));
+            }
+          }}
           onPointerMove={(e) => {
             if (e.buttons === 1) updateFromClientX(e.clientX);
           }}
           onPointerDown={(e) => updateFromClientX(e.clientX)}
-          className="relative mx-auto aspect-square w-full max-w-[300px] cursor-ew-resize touch-none overflow-hidden rounded-xl border border-white/10 bg-black select-none"
+          className="relative aspect-square w-full max-w-[300px] cursor-ew-resize touch-none overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--canvas-bg)] select-none"
         >
-          {/* Capa derecha (Reconstruida) */}
           <canvas
             ref={rightCanvasRef}
             className="absolute inset-0 h-full w-full [image-rendering:pixelated]"
           />
 
-          {/* Capa izquierda (Original recortada por splitPct) */}
           <div
             className="absolute inset-0 overflow-hidden"
             style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
@@ -160,12 +184,11 @@ export function ImageSplitCompare({
             />
           </div>
 
-          {/* Línea divisoria y tirador táctil */}
           <div
-            className="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-white/80 shadow-[0_0_12px_rgba(255,255,255,0.6)]"
+            className="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-[var(--text-primary)]"
             style={{ left: `${splitPct}%` }}
           >
-            <div className="absolute left-1/2 top-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-zinc-950/90 text-white shadow-lg">
+            <div className="absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-primary)] shadow-md">
               <GripVertical className="h-4 w-4" />
             </div>
           </div>

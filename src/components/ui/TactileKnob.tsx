@@ -1,6 +1,7 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Minus, Plus } from 'lucide-react';
 import { playUiTick } from '@/audio/webAudioEngine';
 
 interface TactileKnobProps {
@@ -16,8 +17,7 @@ interface TactileKnobProps {
 }
 
 /**
- * Perilla rotatoria táctil inspirada en hardware de audio (Teenage Engineering).
- * Soporta arrastre vertical, rueda del ratón y teclas de flecha para accesibilidad.
+ * Perilla rotatoria táctil con botones -/+ laterales y valor numérico completo a ancho total.
  */
 export function TactileKnob({
   label,
@@ -26,13 +26,29 @@ export function TactileKnob({
   max,
   step = 1,
   unit = '',
-  accentColor = '#38bdf8',
+  accentColor = 'var(--tx-color)',
   formatValue,
   onChange,
 }: TactileKnobProps) {
   const [dragging, setDragging] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(value));
   const startYRef = useRef(0);
   const startValRef = useRef(value);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(String(value));
+    }
+  }, [value, editing]);
+
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [editing]);
 
   const ratio = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
   const startAngle = -135;
@@ -48,7 +64,7 @@ export function TactileKnob({
   const emitChange = (next: number) => {
     const val = clampAndStep(next);
     if (val !== value) {
-      playUiTick(700 + ratio * 500);
+      playUiTick(700 + ratio * 450);
       onChange(val);
     }
   };
@@ -82,8 +98,15 @@ export function TactileKnob({
     }
   };
 
-  // Arco SVG de fondo y activo
-  const r = 24;
+  const commitDraft = () => {
+    const parsed = Number(draft);
+    if (!Number.isNaN(parsed)) {
+      emitChange(parsed);
+    }
+    setEditing(false);
+  };
+
+  const r = 23;
   const cx = 32;
   const cy = 32;
   const polarToCartesian = (deg: number) => {
@@ -100,67 +123,120 @@ export function TactileKnob({
   const displayText = formatValue ? formatValue(value) : `${value}${unit ? ` ${unit}` : ''}`;
 
   return (
-    <div className="flex flex-col items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950/80 px-2.5 py-2.5 select-none">
-      <div
-        role="slider"
-        tabIndex={0}
-        aria-label={label}
-        aria-valuemin={min}
-        aria-valuemax={max}
-        aria-valuenow={value}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onKeyDown={handleKeyDown}
-        className={`relative h-16 w-16 cursor-ns-resize touch-none rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff5500] ${
-          dragging ? 'scale-[0.97]' : 'hover:scale-[1.03]'
-        } transition-transform duration-150`}
-      >
-        <svg viewBox="0 0 64 64" className="h-full w-full">
-          <path
-            d={arcPath(startAngle, endAngle)}
-            fill="none"
-            stroke="rgba(255,255,255,0.12)"
-            strokeWidth="3.5"
-            strokeLinecap="round"
-          />
-          {ratio > 0.005 && (
-            <path
-              d={arcPath(startAngle, currentAngle)}
-              fill="none"
-              stroke={accentColor}
-              strokeWidth="3.5"
-              strokeLinecap="round"
-            />
-          )}
-          <circle
-            cx={cx}
-            cy={cy}
-            r="17"
-            fill="#18181b"
-            stroke="rgba(255,255,255,0.16)"
-            strokeWidth="1.2"
-          />
-          <g transform={`rotate(${currentAngle} ${cx} ${cy})`}>
-            <line
-              x1={cx}
-              y1={cy - 5}
-              x2={cx}
-              y2={cy - 14}
-              stroke={accentColor}
-              strokeWidth="2.5"
-              strokeLinecap="round"
-            />
-          </g>
-        </svg>
-      </div>
-      <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+    <div className="flex flex-col items-center gap-1 rounded-lg bg-[var(--surface-elevated)] p-2.5 select-none">
+      <span className="text-center text-xs font-medium text-[var(--text-secondary)]">
         {label}
       </span>
-      <span className="font-mono text-xs font-semibold tabular-nums text-zinc-100">
-        {displayText}
-      </span>
+
+      {/* Botones - / + flanqueando la perilla para dejar ancho completo al valor */}
+      <div className="flex w-full items-center justify-between gap-1">
+        <button
+          type="button"
+          onClick={() => emitChange(value - step)}
+          disabled={value <= min}
+          aria-label={`Disminuir ${label}`}
+          className="inline-flex min-h-[44px] min-w-[34px] items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
+
+        <div
+          role="slider"
+          tabIndex={0}
+          aria-label={label}
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={value}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onKeyDown={handleKeyDown}
+          className={`relative h-12 w-12 shrink-0 cursor-ns-resize touch-none rounded-full transition-transform duration-150 ${
+            dragging ? 'scale-[0.97]' : 'hover:scale-[1.03]'
+          }`}
+        >
+          <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
+            <path
+              d={arcPath(startAngle, endAngle)}
+              fill="none"
+              stroke="var(--border-strong)"
+              strokeWidth="4"
+              strokeLinecap="round"
+            />
+            {ratio > 0.005 && (
+              <path
+                d={arcPath(startAngle, currentAngle)}
+                fill="none"
+                stroke={accentColor}
+                strokeWidth="4"
+                strokeLinecap="round"
+              />
+            )}
+            <circle
+              cx={cx}
+              cy={cy}
+              r="16"
+              fill="var(--surface)"
+              stroke="var(--border-strong)"
+              strokeWidth="1.2"
+            />
+            <g transform={`rotate(${currentAngle} ${cx} ${cy})`}>
+              <line
+                x1={cx}
+                y1={cy - 4}
+                x2={cx}
+                y2={cy - 13}
+                stroke={accentColor}
+                strokeWidth="2.5"
+                strokeLinecap="round"
+              />
+            </g>
+          </svg>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => emitChange(value + step)}
+          disabled={value >= max}
+          aria-label={`Aumentar ${label}`}
+          className="inline-flex min-h-[44px] min-w-[34px] items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Lectura numérica a ancho completo sin truncamiento */}
+      {editing ? (
+        <input
+          ref={inputRef}
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          aria-label={`Valor exacto para ${label}`}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitDraft}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitDraft();
+            else if (e.key === 'Escape') {
+              setDraft(String(value));
+              setEditing(false);
+            }
+          }}
+          className="min-h-[44px] w-full rounded-md border border-[var(--accent)] bg-[var(--surface)] px-2 text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]"
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => setEditing(true)}
+          title="Clic para ingresar valor numérico"
+          className="min-h-[44px] w-full whitespace-nowrap rounded-md px-2 text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)] transition-colors hover:bg-[var(--surface)]"
+        >
+          {displayText}
+        </button>
+      )}
     </div>
   );
 }

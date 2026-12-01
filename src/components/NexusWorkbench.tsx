@@ -1,25 +1,23 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
-  Binary,
   Cpu,
   Download,
   FileCode2,
-  Image as ImageIcon,
   Mic,
   Package,
   Play,
   Sliders,
   Sparkles,
+  Square,
   Upload,
-  Waves,
   X,
 } from 'lucide-react';
+import { useAudioPlayback } from '@/audio/useAudioPlayback';
 import {
   captureMicrophone,
   decodeAudioFileToMono,
-  playSignalAudio,
   setUiSfxEnabled,
 } from '@/audio/webAudioEngine';
 import { AnalogRadioTab } from '@/components/AnalogRadioTab';
@@ -33,6 +31,7 @@ import { SpectrogramCanvas } from '@/components/canvas/SpectrogramCanvas';
 import { SpectrumCanvas } from '@/components/canvas/SpectrumCanvas';
 import { ImageSplitCompare } from '@/components/ui/ImageSplitCompare';
 import { TactileKnob } from '@/components/ui/TactileKnob';
+import { ToolDrawer } from '@/components/ui/ToolDrawer';
 import { pyodideDsp, PyodideStatus } from '@/lib/pyodideClient';
 import type { LineCodingType, SyntheticWaveformType, WindowType } from '@/types/dsp';
 
@@ -172,14 +171,20 @@ function RedMaskPreview({
   }, [pixels, width, height]);
 
   return (
-    <div className="double-bezel-shell">
-      <div className="double-bezel-core p-4">
-        <p className="mb-3 font-mono text-[11px] uppercase tracking-wider text-rose-300">
+    <div className="space-y-3">
+      <div className="flex min-h-[44px] items-center justify-between">
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+          <span className="h-2.5 w-2.5 rounded-xs bg-[var(--err-color)]" aria-hidden="true" />
           Máscara Canal Rojo Dominante
-        </p>
+        </span>
+        <span className="font-mono text-xs text-[var(--text-secondary)]">
+          {width}×{height} px
+        </span>
+      </div>
+      <div className="flex justify-center rounded-xl bg-[var(--surface-elevated)]/70 p-4 sm:p-5">
         <canvas
           ref={ref}
-          className="mx-auto aspect-square w-full max-w-[300px] rounded-xl border border-white/10 bg-black [image-rendering:pixelated]"
+          className="aspect-square w-full max-w-[300px] rounded-lg border border-[var(--border-strong)] bg-[var(--canvas-bg)] [image-rendering:pixelated]"
         />
       </div>
     </div>
@@ -187,6 +192,21 @@ function RedMaskPreview({
 }
 
 export function NexusWorkbench() {
+  const audioUploadId = useId();
+  const audioWaveId = useId();
+  const audioWinId = useId();
+  const audioDacId = useId();
+  const audioBbId = useId();
+  const imgUploadId = useId();
+  const imgPatternId = useId();
+  const imgCodecId = useId();
+  const bitSourceId = useId();
+  const bitInputId = useId();
+  const bitCodingId = useId();
+  const bitCwId = useId();
+
+  const specsDialogRef = useRef<HTMLDialogElement | null>(null);
+
   const [pyStatus, setPyStatus] = useState<PyodideStatus>({
     status: 'idle',
     message: 'Iniciando motor...',
@@ -194,10 +214,11 @@ export function NexusWorkbench() {
   const [activeTab, setActiveTab] = useState<StudioTabId>('cross');
   const [heroCollapsed, setHeroCollapsed] = useState(false);
   const [sfxEnabled, setSfxEnabled] = useState(true);
-  const [specsOpen, setSpecsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [crossPreset, setCrossPreset] = useState<CrossPresetConfig | null>(null);
+
+  const { playingKey, togglePlay } = useAudioPlayback(setErrorMsg);
 
   // Estado Audio & DAC
   const [waveform, setWaveform] = useState<SyntheticWaveformType>('sine');
@@ -248,6 +269,32 @@ export function NexusWorkbench() {
     return unsub;
   }, []);
 
+  // Fallback Safari para light-dismiss de <dialog closedby="any">
+  useEffect(() => {
+    const dialog = specsDialogRef.current;
+    if (!dialog) return;
+    if ('closedBy' in HTMLDialogElement.prototype) return;
+
+    let pressedOutside = false;
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) dialog.close();
+      pressedOutside = false;
+    };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
   const handleToggleSfx = () => {
     setSfxEnabled((prev) => {
       const next = !prev;
@@ -256,7 +303,15 @@ export function NexusWorkbench() {
     });
   };
 
+  const handleSelectTab = (tab: StudioTabId) => {
+    setActiveTab(tab);
+    if (tab !== 'cross') {
+      setHeroCollapsed(true);
+    }
+  };
+
   const handleTriggerPreset = (presetId: 'photo-qpsk' | 'nyquist-alias' | 'awgn-storm') => {
+    setHeroCollapsed(true);
     if (presetId === 'photo-qpsk') {
       setActiveTab('cross');
       setCrossPreset({
@@ -293,7 +348,7 @@ export function NexusWorkbench() {
         waveform,
         frequencyHz,
         fs: importedAudio ? importedAudio.fs : fs,
-        durationSec: 0.08,
+        durationSec: 0.6,
         downsampleFactor,
         bitDepth,
         window: windowType,
@@ -496,25 +551,12 @@ export function NexusWorkbench() {
     URL.revokeObjectURL(url);
   };
 
+  const isPlayingOriginal = playingKey === 'audio-orig';
+  const isPlayingDac = playingKey === 'audio-dac';
+
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-zinc-950 text-zinc-100">
-      {/* Capa 2: Orbes ambientales */}
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-40 left-1/2 h-[460px] w-[780px] -translate-x-1/2 rounded-full bg-gradient-to-tr from-cyan-500/15 via-sky-500/10 to-[#ff5500]/15 blur-[130px]" />
-        <div className="absolute -bottom-32 -left-24 h-96 w-96 rounded-full bg-[#ff5500]/10 blur-[130px]" />
-        <div className="absolute inset-0 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:26px_26px] [mask-image:radial-gradient(ellipse_65%_50%_at_50%_0%,#000_60%,transparent_100%)] opacity-45" />
-      </div>
-
-      {/* Capa 3: Textura SVG Anti-Banding */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-50 opacity-[0.03] mix-blend-screen"
-        style={{
-          backgroundImage: `url("data:image/svg+xml;utf8,<svg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")`,
-        }}
-      />
-
-      <main className="relative z-10 mx-auto max-w-7xl px-4 pb-12 pt-4 sm:px-6 lg:px-8">
+    <div className="relative min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <main className="mx-auto max-w-7xl px-4 pb-12 sm:px-6 lg:px-8">
         <HeroStage
           pyStatus={pyStatus}
           sfxEnabled={sfxEnabled}
@@ -523,11 +565,14 @@ export function NexusWorkbench() {
           onToggleCollapse={() => setHeroCollapsed((v) => !v)}
           onTriggerPreset={handleTriggerPreset}
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectTab}
         />
 
         {errorMsg && (
-          <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-[var(--err-color)] bg-[var(--err-tint)] px-4 py-3 text-sm font-medium text-[var(--text-primary)]"
+          >
             {errorMsg}
           </div>
         )}
@@ -543,57 +588,128 @@ export function NexusWorkbench() {
 
         {/* TAB 2: AUDIO & RECONSTRUCCIÓN DAC */}
         {activeTab === 'audio' && (
-          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <aside className="double-bezel-shell lg:col-span-4">
-              <div className="double-bezel-core space-y-4 p-5">
-                <div className="flex items-center justify-between">
-                  <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-                    <Waves className="h-4 w-4 text-cyan-400" /> Laboratorio Audio & DAC
+          <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12">
+            <aside className="space-y-4 lg:col-span-4 lg:border-r lg:border-[var(--border)] lg:pr-7">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                    Audio & DAC
                   </h2>
-                  {importedAudio && (
-                    <button
-                      type="button"
-                      onClick={() => setImportedAudio(null)}
-                      className="font-mono text-[11px] text-amber-300 underline"
-                    >
-                      Sintética
-                    </button>
-                  )}
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Analiza muestreo Nyquist, aliasing, cuantización PCM y reconstrucción DAC.
+                  </p>
                 </div>
+                {importedAudio && (
+                  <button
+                    type="button"
+                    onClick={() => setImportedAudio(null)}
+                    className="min-h-[44px] shrink-0 px-2 font-mono text-xs font-medium text-[var(--rx-color)] underline"
+                  >
+                    Sintética
+                  </button>
+                )}
+              </div>
 
+              <div className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 hover:border-cyan-400/40">
-                    <Upload className="h-3.5 w-3.5" /> Subir Audio
-                    <input type="file" accept="audio/*" onChange={handleAudioUpload} className="hidden" />
+                  <label
+                    htmlFor={audioUploadId}
+                    className="file-trigger flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--tx-color)]"
+                  >
+                    <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Subir Audio</span>
+                    <input
+                      id={audioUploadId}
+                      type="file"
+                      accept="audio/*"
+                      onChange={handleAudioUpload}
+                      className="sr-only"
+                    />
                   </label>
                   <button
                     type="button"
                     onClick={handleMicRecord}
                     disabled={recording}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 hover:border-rose-400/40 disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--err-color)] disabled:opacity-50"
                   >
-                    <Mic className="h-3.5 w-3.5 text-rose-400" />
-                    {recording ? 'Grabando...' : 'Grabar Voz'}
+                    <Mic className="h-4 w-4 text-[var(--err-color)]" aria-hidden="true" />
+                    <span>{recording ? 'Grabando...' : 'Grabar Voz'}</span>
                   </button>
                 </div>
 
                 {!importedAudio && (
-                  <select
-                    value={waveform}
-                    onChange={(e) => setWaveform(e.target.value as SyntheticWaveformType)}
-                    className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs"
-                  >
-                    <option value="sine">Senoidal x(t)</option>
-                    <option value="cosine">Cosenoidal</option>
-                    <option value="square">Cuadrada</option>
-                    <option value="triangle">Triangular</option>
-                    <option value="sawtooth">Diente de Sierra</option>
-                    <option value="chirp">Chirp Lineal (Barrido)</option>
-                    <option value="multitone">Multitono</option>
-                    <option value="pulse-train">Tren de Pulsos</option>
-                  </select>
+                  <div>
+                    <label
+                      htmlFor={audioWaveId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Forma de onda
+                    </label>
+                    <select
+                      id={audioWaveId}
+                      value={waveform}
+                      onChange={(e) => setWaveform(e.target.value as SyntheticWaveformType)}
+                      className="studio-input w-full px-3"
+                    >
+                      <option value="sine">Senoidal x(t)</option>
+                      <option value="cosine">Cosenoidal</option>
+                      <option value="square">Cuadrada</option>
+                      <option value="triangle">Triangular</option>
+                      <option value="sawtooth">Diente de Sierra</option>
+                      <option value="chirp">Chirp Lineal (Barrido)</option>
+                      <option value="multitone">Multitono</option>
+                      <option value="pulse-train">Tren de Pulsos</option>
+                    </select>
+                  </div>
                 )}
 
+                {audioData && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void togglePlay(audioData.samples, audioData.fs, 'audio-orig')}
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--tx-color)]"
+                    >
+                      {isPlayingOriginal ? (
+                        <>
+                          <Square className="h-3.5 w-3.5 fill-current" /> Detener
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5 text-[var(--tx-color)]" /> Original
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void togglePlay(audioData.dacReconstructed, audioData.fs, 'audio-dac')}
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#ff6b1a] px-3 text-sm font-semibold text-[#09090b] transition-colors hover:bg-[#ff5500]"
+                    >
+                      {isPlayingDac ? (
+                        <>
+                          <Square className="h-3.5 w-3.5 fill-current" /> Detener DAC
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5 fill-current" /> DAC {audioData.dac.method}
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportWav()}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 font-mono text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--tx-color)]"
+                    >
+                      <Download className="h-3.5 w-3.5 text-[var(--tx-color)]" /> .WAV
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <ToolDrawer
+                title="Frecuencia, muestreo y resolución"
+                hint={`${frequencyHz} Hz · M=${downsampleFactor}× · ${bitDepth}b`}
+              >
                 <div className="grid grid-cols-2 gap-2.5">
                   {!importedAudio && (
                     <>
@@ -604,7 +720,7 @@ export function NexusWorkbench() {
                         max={3000}
                         step={50}
                         unit="Hz"
-                        accentColor="#38bdf8"
+                        accentColor="var(--tx-color)"
                         onChange={setFrequencyHz}
                       />
                       <TactileKnob
@@ -614,7 +730,7 @@ export function NexusWorkbench() {
                         max={24000}
                         step={1000}
                         unit="Hz"
-                        accentColor="#22d3ee"
+                        accentColor="var(--tx-color)"
                         onChange={setFs}
                       />
                     </>
@@ -625,7 +741,7 @@ export function NexusWorkbench() {
                     min={1}
                     max={16}
                     step={1}
-                    accentColor="#ff5500"
+                    accentColor="var(--accent)"
                     formatValue={(v) => `${v}×`}
                     onChange={setDownsampleFactor}
                   />
@@ -636,20 +752,29 @@ export function NexusWorkbench() {
                     max={16}
                     step={1}
                     unit="bits"
-                    accentColor="#10b981"
+                    accentColor="var(--tx-color)"
                     onChange={setBitDepth}
                   />
                 </div>
+              </ToolDrawer>
 
+              <ToolDrawer
+                title="Ventana FFT, filtro DAC y código BB"
+                hint={`${windowType} · ${dacMethod.toUpperCase()}`}
+              >
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block font-mono text-[10px] uppercase text-zinc-400">
+                    <label
+                      htmlFor={audioWinId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
                       Ventana FFT
                     </label>
                     <select
+                      id={audioWinId}
                       value={windowType}
                       onChange={(e) => setWindowType(e.target.value as WindowType)}
-                      className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs"
+                      className="studio-input w-full px-2.5"
                     >
                       <option value="hann">Hann</option>
                       <option value="hamming">Hamming</option>
@@ -658,13 +783,17 @@ export function NexusWorkbench() {
                     </select>
                   </div>
                   <div>
-                    <label className="block font-mono text-[10px] uppercase text-zinc-400">
+                    <label
+                      htmlFor={audioDacId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
                       Filtro DAC
                     </label>
                     <select
+                      id={audioDacId}
                       value={dacMethod}
                       onChange={(e) => setDacMethod(e.target.value as 'sinc' | 'zoh')}
-                      className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs"
+                      className="studio-input w-full px-2.5"
                     >
                       <option value="sinc">Whittaker-Shannon Sinc</option>
                       <option value="zoh">Retención ZOH + LPF</option>
@@ -672,100 +801,88 @@ export function NexusWorkbench() {
                   </div>
                 </div>
 
-                <label className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs">
-                  <span className="flex items-center gap-2 text-zinc-200">
-                    <Sliders className="h-3.5 w-3.5 text-violet-400" /> Companding μ-law (255)
+                <label className="flex min-h-[44px] cursor-pointer items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text-primary)]">
+                  <span className="flex items-center gap-2">
+                    <Sliders className="h-4 w-4 text-[var(--tx-color)]" aria-hidden="true" />
+                    Companding μ-law (255)
                   </span>
                   <input
                     type="checkbox"
                     checked={useMuLaw}
                     onChange={(e) => setUseMuLaw(e.target.checked)}
-                    className="h-4 w-4 accent-violet-400"
+                    className="h-5 w-5"
                   />
                 </label>
 
-                <select
-                  value={lineCoding}
-                  onChange={(e) => setLineCoding(e.target.value as LineCodingType)}
-                  className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs"
-                >
-                  <option value="polar-nrz">Traza BB: Polar NRZ</option>
-                  <option value="unipolar-nrz">Traza BB: Unipolar NRZ</option>
-                  <option value="manchester">Traza BB: Manchester</option>
-                </select>
-
-                {audioData && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => void playSignalAudio(audioData.samples, audioData.fs)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-cyan-500/20 px-3 py-2 text-xs font-medium text-cyan-200 hover:bg-cyan-500/30"
-                    >
-                      <Play className="h-3.5 w-3.5" /> Original
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void playSignalAudio(audioData.dacReconstructed, audioData.fs)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#ff5500]/25 px-3 py-2 text-xs font-medium text-[#ff9466] hover:bg-[#ff5500]/35"
-                    >
-                      <Play className="h-3.5 w-3.5" /> DAC {audioData.dac.method}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleExportWav()}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 hover:border-emerald-400/50"
-                    >
-                      <Download className="h-3.5 w-3.5 text-emerald-400" /> .WAV
-                    </button>
-                  </div>
-                )}
-              </div>
+                <div>
+                  <label
+                    htmlFor={audioBbId}
+                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    Codificación en Banda Base
+                  </label>
+                  <select
+                    id={audioBbId}
+                    value={lineCoding}
+                    onChange={(e) => setLineCoding(e.target.value as LineCodingType)}
+                    className="studio-input w-full px-3"
+                  >
+                    <option value="polar-nrz">Traza BB: Polar NRZ</option>
+                    <option value="unipolar-nrz">Traza BB: Unipolar NRZ</option>
+                    <option value="manchester">Traza BB: Manchester</option>
+                  </select>
+                </div>
+              </ToolDrawer>
             </aside>
 
-            <section className="space-y-4 lg:col-span-8">
+            <section className="space-y-6 lg:col-span-8">
               {audioData ? (
                 <>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3">
-                      <p className="font-mono text-[10px] uppercase text-zinc-400">Nyquist (NQS)</p>
+                  <div className="grid grid-cols-2 gap-4 border-y border-[var(--border)] py-3.5 sm:grid-cols-4">
+                    <div>
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">Nyquist (NQS)</p>
                       <p
-                        className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
-                          audioData.nqs.nyquistSatisfied ? 'text-emerald-400' : 'text-rose-400'
+                        className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${
+                          audioData.nqs.nyquistSatisfied
+                            ? 'text-[var(--ok-color)]'
+                            : 'text-[var(--err-color)]'
                         }`}
                       >
                         {audioData.nqs.nyquistSatisfied
                           ? 'VÁLIDO'
                           : `ALIAS ${audioData.nqs.aliasFrequencyHz?.toFixed(1) ?? ''} Hz`}
                       </p>
-                      <p className="font-mono text-[10px] text-zinc-500">
+                      <p className="font-mono text-xs text-[var(--text-secondary)]">
                         Fs={audioData.nqs.effectiveFs} Hz
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3">
-                      <p className="font-mono text-[10px] uppercase text-zinc-400">SQNR Teó / Med</p>
-                      <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-amber-300">
+                    <div>
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">SQNR Teó / Med</p>
+                      <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[var(--rx-color)]">
                         {audioData.quantization.sqnrTheoreticalDb.toFixed(1)} /{' '}
                         {audioData.quantization.sqnrMeasuredDb.toFixed(1)} dB
                       </p>
-                      <p className="font-mono text-[10px] text-zinc-500">
-                        {audioData.muLaw ? `μ-law ${audioData.muLaw.compressionRatio.toFixed(1)}×` : `Δ=${audioData.quantization.stepSizeDelta.toFixed(4)}`}
+                      <p className="font-mono text-xs text-[var(--text-secondary)]">
+                        {audioData.muLaw
+                          ? `μ-law ${audioData.muLaw.compressionRatio.toFixed(1)}×`
+                          : `Δ=${audioData.quantization.stepSizeDelta.toFixed(4)}`}
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3">
-                      <p className="font-mono text-[10px] uppercase text-zinc-400">DAC ({audioData.dac.method})</p>
-                      <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-cyan-300">
+                    <div>
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">DAC ({audioData.dac.method})</p>
+                      <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[var(--tx-color)]">
                         ρ = {audioData.dac.pearsonCorrelation.toFixed(4)}
                       </p>
-                      <p className="font-mono text-[10px] text-zinc-500">
+                      <p className="font-mono text-xs text-[var(--text-secondary)]">
                         SNR={audioData.dac.snrDb.toFixed(1)} dB
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3">
-                      <p className="font-mono text-[10px] uppercase text-zinc-400">Trama Digital</p>
-                      <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-violet-300">
+                    <div>
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">Trama Digital</p>
+                      <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
                         {audioData.quantization.totalBits} bits
                       </p>
-                      <p className="font-mono text-[10px] text-zinc-500">
+                      <p className="font-mono text-xs text-[var(--text-secondary)]">
                         {audioData.quantization.packedBytesLength} Bytes
                       </p>
                     </div>
@@ -777,33 +894,40 @@ export function NexusWorkbench() {
                     sampledTimes={audioData.sampledTimes}
                     sampledValues={audioData.sampledValues}
                     fs={audioData.fs}
-                    title={`Señal Original (Cian) · DAC ${audioData.dac.method} (Ámbar) · Muestras x[n]`}
+                    title={`Señal Original · DAC ${audioData.dac.method} · Muestras x[n]`}
+                    defaultWindowMs={15}
                   />
 
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <SpectrumCanvas
-                      frequencies={audioData.spectrum.frequencies}
-                      magnitudesDb={audioData.spectrum.magnitudesDb}
-                      nyquistMinimumHz={audioData.nqs.nyquistMinimumHz}
-                      effectiveFs={audioData.nqs.effectiveFs}
-                      aliasFrequencyHz={audioData.nqs.aliasFrequencyHz}
-                      bandwidthHz={audioData.spectrum.bandwidthHz}
-                    />
-                    <SpectrogramCanvas
-                      powerDb={audioData.spectrogram.powerDb}
-                      maxFreqHz={audioData.fs / 2}
-                      durationSec={audioData.duration}
-                    />
-                  </div>
-
-                  <BitTraceCanvas
-                    waveform={audioData.quantization.bitTraceWaveform}
-                    bits={audioData.quantization.previewBits}
-                    coding={lineCoding}
-                  />
+                  <ToolDrawer
+                    title="Análisis espectral (FFT, espectrograma STFT) y traza de bits"
+                    hint={`f máx ${audioData.spectrum.dominantFrequencyHz.toFixed(0)} Hz`}
+                  >
+                    <div className="grid grid-cols-1 gap-4 pt-2 md:grid-cols-2">
+                      <SpectrumCanvas
+                        frequencies={audioData.spectrum.frequencies}
+                        magnitudesDb={audioData.spectrum.magnitudesDb}
+                        nyquistMinimumHz={audioData.nqs.nyquistMinimumHz}
+                        effectiveFs={audioData.nqs.effectiveFs}
+                        aliasFrequencyHz={audioData.nqs.aliasFrequencyHz}
+                        bandwidthHz={audioData.spectrum.bandwidthHz}
+                      />
+                      <SpectrogramCanvas
+                        powerDb={audioData.spectrogram.powerDb}
+                        maxFreqHz={audioData.fs / 2}
+                        durationSec={audioData.duration}
+                      />
+                    </div>
+                    <div className="pt-2">
+                      <BitTraceCanvas
+                        waveform={audioData.quantization.bitTraceWaveform}
+                        bits={audioData.quantization.previewBits}
+                        coding={lineCoding}
+                      />
+                    </div>
+                  </ToolDrawer>
                 </>
               ) : (
-                <div className="flex h-64 items-center justify-center rounded-2xl border border-white/10 bg-zinc-900/50 text-xs text-zinc-400">
+                <div className="flex h-64 items-center justify-center text-sm text-[var(--text-secondary)]">
                   {busy ? 'Procesando audio en Python...' : 'Preparando estación...'}
                 </div>
               )}
@@ -813,67 +937,101 @@ export function NexusWorkbench() {
 
         {/* TAB 3: IMAGEN & CÓDECS */}
         {activeTab === 'image' && (
-          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <aside className="double-bezel-shell lg:col-span-4">
-              <div className="double-bezel-core space-y-4 p-5">
-                <div className="flex items-center justify-between">
-                  <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-                    <ImageIcon className="h-4 w-4 text-cyan-400" /> Compresor & Escáner 2D
+          <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12">
+            <aside className="space-y-4 lg:col-span-4 lg:border-r lg:border-[var(--border)] lg:pr-7">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                    Imagen & Códecs
                   </h2>
-                  {uploadedImg && (
-                    <button
-                      type="button"
-                      onClick={() => setUploadedImg(null)}
-                      className="font-mono text-[11px] text-amber-300 underline"
-                    >
-                      Patrón
-                    </button>
-                  )}
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Compara compresión sin pérdida y con pérdida (DCT 8×8) más exportación binaria.
+                  </p>
                 </div>
+                {uploadedImg && (
+                  <button
+                    type="button"
+                    onClick={() => setUploadedImg(null)}
+                    className="min-h-[44px] shrink-0 px-2 font-mono text-xs font-medium text-[var(--rx-color)] underline"
+                  >
+                    Patrón
+                  </button>
+                )}
+              </div>
 
+              <div className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 hover:border-cyan-400/40">
-                    <Upload className="h-3.5 w-3.5" /> Subir PNG/JPG
-                    <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                  <label
+                    htmlFor={imgUploadId}
+                    className="file-trigger flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--tx-color)]"
+                  >
+                    <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Subir PNG/JPG</span>
+                    <input
+                      id={imgUploadId}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleImageUpload}
+                      className="sr-only"
+                    />
                   </label>
                   <button
                     type="button"
-                    onClick={() => loadSampleImageIntoTab('/assets/sample-scanner-art.jpg', 'Escultura Neon')}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 hover:border-[#ff5500]/50"
+                    onClick={() => loadSampleImageIntoTab('/assets/sample-scanner-art.jpg', 'Arte Demo')}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
                   >
-                    <Sparkles className="h-3.5 w-3.5 text-[#ff5500]" /> Arte Demo
+                    <Sparkles className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                    <span>Arte Demo</span>
                   </button>
                 </div>
 
-                {!uploadedImg && (
-                  <select
-                    value={imgPattern}
-                    onChange={(e) =>
-                      setImgPattern(e.target.value as 'target' | 'bars' | 'checkerboard' | 'gradient')
-                    }
-                    className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs"
-                  >
-                    <option value="target">Objetivo Concéntrico + Cruz Roja</option>
-                    <option value="bars">Barras RGB</option>
-                    <option value="checkerboard">Tablero Ajedrez</option>
-                    <option value="gradient">Gradiente Suave</option>
-                  </select>
-                )}
-
                 <div>
-                  <label className="block font-mono text-[10px] uppercase text-zinc-400">
+                  <label
+                    htmlFor={imgCodecId}
+                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                  >
                     Algoritmo de Compresión
                   </label>
                   <select
+                    id={imgCodecId}
                     value={imgCodec}
                     onChange={(e) => setImgCodec(e.target.value as 'rle' | 'huffman' | 'dct-8x8')}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs"
+                    className="studio-input w-full px-3"
                   >
                     <option value="dct-8x8">DCT 2D 8×8 (Con Pérdida estilo JPEG)</option>
                     <option value="huffman">Huffman Canónico (Sin Pérdida)</option>
                     <option value="rle">PackBits RLE (Sin Pérdida)</option>
                   </select>
                 </div>
+              </div>
+
+              <ToolDrawer
+                title="Patrón, bits/canal y calidad"
+                hint={`${imgBitDepth}b · ${imgCodec}`}
+              >
+                {!uploadedImg && (
+                  <div>
+                    <label
+                      htmlFor={imgPatternId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Patrón de prueba
+                    </label>
+                    <select
+                      id={imgPatternId}
+                      value={imgPattern}
+                      onChange={(e) =>
+                        setImgPattern(e.target.value as 'target' | 'bars' | 'checkerboard' | 'gradient')
+                      }
+                      className="studio-input w-full px-3"
+                    >
+                      <option value="target">Objetivo Concéntrico + Cruz Roja</option>
+                      <option value="bars">Barras RGB</option>
+                      <option value="checkerboard">Tablero Ajedrez</option>
+                      <option value="gradient">Gradiente Suave</option>
+                    </select>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <TactileKnob
@@ -883,7 +1041,7 @@ export function NexusWorkbench() {
                     max={8}
                     step={1}
                     unit="b"
-                    accentColor="#10b981"
+                    accentColor="var(--tx-color)"
                     onChange={setImgBitDepth}
                   />
                   {imgCodec === 'dct-8x8' ? (
@@ -894,75 +1052,78 @@ export function NexusWorkbench() {
                       max={100}
                       step={5}
                       unit="%"
-                      accentColor="#ff5500"
+                      accentColor="var(--accent)"
                       onChange={setImgDctQuality}
                     />
                   ) : (
-                    <div className="flex flex-col justify-center rounded-xl border border-white/10 bg-zinc-950/70 px-3 py-2 font-mono text-[10px]">
-                      <span className="uppercase text-zinc-500">Entropía</span>
-                      <span className="mt-1 text-sm font-semibold tabular-nums text-violet-300">
+                    <div className="flex flex-col justify-center rounded-lg bg-[var(--surface-elevated)]/70 px-3 py-3 text-center">
+                      <span className="text-xs font-medium text-[var(--text-secondary)]">Entropía</span>
+                      <span className="mt-2 font-mono text-sm font-semibold tabular-nums text-[var(--text-primary)]">
                         {imageData ? `${imageData.metrics.shannonEntropy.toFixed(2)} b/B` : '—'}
                       </span>
                     </div>
                   )}
                 </div>
+              </ToolDrawer>
 
-                {imageData && (
-                  <>
-                    <div className="space-y-1.5 rounded-xl border border-white/10 bg-zinc-950 p-3 font-mono text-[11px]">
-                      <div className="flex justify-between">
-                        <span className="text-zinc-400">Tamaño Original → Códec:</span>
-                        <span className="text-cyan-300">
-                          {imageData.metrics.rawBytes}B → {imageData.metrics.compressedBytes}B
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-zinc-400">Compresión ({imageData.metrics.codec}):</span>
-                        <span className="text-emerald-300">
-                          {imageData.metrics.compressionRatio.toFixed(2)}× ({imageData.metrics.savingsPercent.toFixed(1)}%)
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-zinc-400">PSNR / MSE:</span>
-                        <span className="text-amber-300">
-                          {imageData.metrics.psnrDb.toFixed(1)} dB / {imageData.metrics.mse.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-zinc-400">Rojo Dominante:</span>
-                        <span className="text-rose-300">
-                          {(imageData.redPixelRatio * 100).toFixed(1)}%
-                        </span>
-                      </div>
+              {imageData && (
+                <ToolDrawer
+                  title="Métricas de peso y exportación (.DSPBIN / .SVG)"
+                  hint={`${imageData.metrics.compressionRatio.toFixed(1)}×`}
+                >
+                  <div className="space-y-2 border-b border-[var(--border)] pb-3 font-mono text-xs">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">Original → Códec:</span>
+                      <span className="font-semibold text-[var(--tx-color)]">
+                        {imageData.metrics.rawBytes}B → {imageData.metrics.compressedBytes}B
+                      </span>
                     </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">Ahorro:</span>
+                      <span className="font-semibold text-[var(--ok-color)]">
+                        {imageData.metrics.compressionRatio.toFixed(2)}× ({imageData.metrics.savingsPercent.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">PSNR / MSE:</span>
+                      <span className="font-semibold text-[var(--rx-color)]">
+                        {imageData.metrics.psnrDb.toFixed(1)} dB / {imageData.metrics.mse.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">Rojo Dominante:</span>
+                      <span className="font-semibold text-[var(--err-color)]">
+                        {(imageData.redPixelRatio * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => downloadBase64(imageData.metrics.dspbinBase64, 'imagen.dspbin')}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-200 hover:border-violet-400/50"
-                      >
-                        <Package className="h-3.5 w-3.5 text-violet-400" /> .DSPBIN
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadBlobText(imageData.metrics.svgString, 'imagen_vector.svg', 'image/svg+xml')
-                        }
-                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-200 hover:border-pink-400/50"
-                      >
-                        <FileCode2 className="h-3.5 w-3.5 text-pink-400" /> .SVG
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => downloadBase64(imageData.metrics.dspbinBase64, 'imagen.dspbin')}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 font-mono text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--tx-color)]"
+                    >
+                      <Package className="h-4 w-4 text-[var(--tx-color)]" /> .DSPBIN
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadBlobText(imageData.metrics.svgString, 'imagen_vector.svg', 'image/svg+xml')
+                      }
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 font-mono text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+                    >
+                      <FileCode2 className="h-4 w-4 text-[var(--accent)]" /> .SVG
+                    </button>
+                  </div>
+                </ToolDrawer>
+              )}
             </aside>
 
-            <section className="space-y-4 lg:col-span-8">
+            <section className="space-y-6 lg:col-span-8">
               {imageData ? (
                 <>
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
                     <ImageSplitCompare
                       leftPixels={imageData.originalPixels}
                       rightPixels={imageData.reconstructedPixels}
@@ -977,21 +1138,28 @@ export function NexusWorkbench() {
                       height={imageData.height}
                     />
                   </div>
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <OscilloscopeCanvas
-                      samples={imageData.rasterSamples}
-                      fs={imageData.width}
-                      title="Barrido Raster 1D (Luminancia BT.601)"
-                    />
-                    <SpectrumCanvas
-                      frequencies={imageData.spectrum.frequencies}
-                      magnitudesDb={imageData.spectrum.magnitudesDb}
-                      bandwidthHz={imageData.spectrum.bandwidthHz}
-                    />
-                  </div>
+
+                  <ToolDrawer
+                    title="Barrido Raster 1D y espectro espacial FFT"
+                    hint="Luminancia BT.601"
+                  >
+                    <div className="grid grid-cols-1 gap-4 pt-2 md:grid-cols-2">
+                      <OscilloscopeCanvas
+                        samples={imageData.rasterSamples}
+                        fs={imageData.width}
+                        title="Barrido Raster 1D (Luminancia BT.601)"
+                        enableTimeZoom={false}
+                      />
+                      <SpectrumCanvas
+                        frequencies={imageData.spectrum.frequencies}
+                        magnitudesDb={imageData.spectrum.magnitudesDb}
+                        bandwidthHz={imageData.spectrum.bandwidthHz}
+                      />
+                    </div>
+                  </ToolDrawer>
                 </>
               ) : (
-                <div className="flex h-64 items-center justify-center rounded-2xl border border-white/10 bg-zinc-900/50 text-xs text-zinc-400">
+                <div className="flex h-64 items-center justify-center text-sm text-[var(--text-secondary)]">
                   Procesando matriz 2D en Python...
                 </div>
               )}
@@ -1001,65 +1169,125 @@ export function NexusWorkbench() {
 
         {/* TAB 4: BITS & CONSTELACIÓN */}
         {activeTab === 'bitstream' && (
-          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <aside className="double-bezel-shell lg:col-span-4">
-              <div className="double-bezel-core space-y-4 p-5">
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-                  <Binary className="h-4 w-4 text-violet-400" /> Analizador de Bits & I/Q
+          <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12">
+            <aside className="space-y-4 lg:col-span-4 lg:border-r lg:border-[var(--border)] lg:pr-7">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                  Bits & Constelación
                 </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Visualiza pulsos NRZ/Manchester, dispersión I/Q y apertura del diagrama de ojo.
+                </p>
+              </div>
 
-                <select
-                  value={bitSource}
-                  onChange={(e) => setBitSource(e.target.value as 'prbs' | 'text' | 'hex')}
-                  className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs"
-                >
-                  <option value="text">Texto UTF-8</option>
-                  <option value="hex">Trama Hexadecimal</option>
-                  <option value="prbs">Secuencia PRBS (LFSR-16)</option>
-                </select>
-
-                {bitSource === 'text' && (
-                  <input
-                    type="text"
-                    value={bitText}
-                    onChange={(e) => setBitText(e.target.value)}
-                    className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs"
-                  />
-                )}
-
-                {bitSource === 'hex' && (
-                  <input
-                    type="text"
-                    value={bitHex}
-                    onChange={(e) => setBitHex(e.target.value)}
-                    className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs"
-                  />
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={bitCoding}
-                    onChange={(e) => setBitCoding(e.target.value as LineCodingType)}
-                    className="rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs"
+              <div className="space-y-2.5">
+                <div>
+                  <label
+                    htmlFor={bitSourceId}
+                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
                   >
-                    <option value="manchester">Manchester</option>
-                    <option value="polar-nrz">Polar NRZ-L</option>
-                    <option value="unipolar-nrz">Unipolar NRZ</option>
-                  </select>
+                    Fuente de bits
+                  </label>
                   <select
-                    value={bitCwScheme}
-                    onChange={(e) =>
-                      setBitCwScheme(e.target.value as 'BPSK' | 'QPSK' | 'FSK' | 'ASK')
-                    }
-                    className="rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs"
+                    id={bitSourceId}
+                    value={bitSource}
+                    onChange={(e) => setBitSource(e.target.value as 'prbs' | 'text' | 'hex')}
+                    className="studio-input w-full px-3"
                   >
-                    <option value="QPSK">CW: QPSK</option>
-                    <option value="BPSK">CW: BPSK</option>
-                    <option value="FSK">CW: BFSK</option>
-                    <option value="ASK">CW: ASK</option>
+                    <option value="text">Texto UTF-8</option>
+                    <option value="hex">Trama Hexadecimal</option>
+                    <option value="prbs">Secuencia PRBS (LFSR-16)</option>
                   </select>
                 </div>
 
+                {bitSource === 'text' && (
+                  <div>
+                    <label
+                      htmlFor={bitInputId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Mensaje UTF-8
+                    </label>
+                    <input
+                      id={bitInputId}
+                      type="text"
+                      value={bitText}
+                      onChange={(e) => setBitText(e.target.value)}
+                      className="studio-input w-full px-3 font-mono"
+                    />
+                  </div>
+                )}
+
+                {bitSource === 'hex' && (
+                  <div>
+                    <label
+                      htmlFor={bitInputId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Bytes Hexadecimales
+                    </label>
+                    <input
+                      id={bitInputId}
+                      type="text"
+                      value={bitHex}
+                      onChange={(e) => setBitHex(e.target.value)}
+                      className="studio-input w-full px-3 font-mono"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <ToolDrawer
+                title="Código de línea y portadora CW"
+                hint={`${bitCoding} · ${bitCwScheme}`}
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      htmlFor={bitCodingId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Código Línea
+                    </label>
+                    <select
+                      id={bitCodingId}
+                      value={bitCoding}
+                      onChange={(e) => setBitCoding(e.target.value as LineCodingType)}
+                      className="studio-input w-full px-2.5"
+                    >
+                      <option value="manchester">Manchester</option>
+                      <option value="polar-nrz">Polar NRZ-L</option>
+                      <option value="unipolar-nrz">Unipolar NRZ</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={bitCwId}
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Modulación CW
+                    </label>
+                    <select
+                      id={bitCwId}
+                      value={bitCwScheme}
+                      onChange={(e) =>
+                        setBitCwScheme(e.target.value as 'BPSK' | 'QPSK' | 'FSK' | 'ASK')
+                      }
+                      className="studio-input w-full px-2.5"
+                    >
+                      <option value="QPSK">CW: QPSK</option>
+                      <option value="BPSK">CW: BPSK</option>
+                      <option value="FSK">CW: BFSK</option>
+                      <option value="ASK">CW: ASK</option>
+                    </select>
+                  </div>
+                </div>
+              </ToolDrawer>
+
+              <ToolDrawer
+                title="Velocidad Rb y ruido AWGN"
+                hint={`${bitRateBps} bps · ${bitSnrDb >= 60 ? '∞ dB' : `${bitSnrDb} dB`}`}
+              >
                 <div className="grid grid-cols-2 gap-2.5">
                   <TactileKnob
                     label="Bitrate Rb"
@@ -1068,7 +1296,7 @@ export function NexusWorkbench() {
                     max={4800}
                     step={300}
                     unit="bps"
-                    accentColor="#38bdf8"
+                    accentColor="var(--tx-color)"
                     onChange={setBitRateBps}
                   />
                   <TactileKnob
@@ -1077,39 +1305,51 @@ export function NexusWorkbench() {
                     min={-10}
                     max={60}
                     step={1}
-                    accentColor="#ff5500"
+                    accentColor="var(--accent)"
                     formatValue={(v) => (v >= 60 ? '∞ dB' : `${v} dB`)}
                     onChange={setBitSnrDb}
                   />
                 </div>
-
-                {bitData && (
-                  <div className="space-y-1.5 rounded-xl border border-white/10 bg-zinc-950 p-3 font-mono text-[11px]">
-                    <div className="flex justify-between">
-                      <span className="text-zinc-400">Nivel DC Banda Base:</span>
-                      <span className="text-emerald-300">{bitData.dcMean.toFixed(4)} V</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-zinc-400">BER ({bitData.cw.scheme}):</span>
-                      <span className={bitData.cw.ber === 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                        {(bitData.cw.ber * 100).toFixed(2)}% ({bitData.cw.bitErrors}/{bitData.totalBits})
-                      </span>
-                    </div>
-                    <p className="break-all pt-1 text-[10px] text-zinc-500">HEX: {bitData.hexPreview}</p>
-                  </div>
-                )}
-              </div>
+              </ToolDrawer>
             </aside>
 
-            <section className="space-y-4 lg:col-span-8">
+            <section className="space-y-6 lg:col-span-8">
               {bitData && (
                 <>
+                  <div className="grid grid-cols-2 gap-4 border-y border-[var(--border)] py-3.5 sm:grid-cols-3">
+                    <div>
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">Nivel DC Banda Base</p>
+                      <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
+                        {bitData.dcMean.toFixed(4)} V
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">
+                        BER ({bitData.cw.scheme})
+                      </p>
+                      <p
+                        className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${
+                          bitData.cw.ber === 0 ? 'text-[var(--ok-color)]' : 'text-[var(--err-color)]'
+                        }`}
+                      >
+                        {(bitData.cw.ber * 100).toFixed(2)}% ({bitData.cw.bitErrors}/{bitData.totalBits})
+                      </p>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">Trama HEX</p>
+                      <p className="mt-0.5 truncate font-mono text-xs text-[var(--text-primary)]">
+                        {bitData.hexPreview}
+                      </p>
+                    </div>
+                  </div>
+
                   <BitTraceCanvas
                     waveform={bitData.waveform}
                     bits={bitData.bits}
                     coding={bitData.coding}
                   />
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+
+                  <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                     <ConstellationCanvas
                       rxPoints={bitData.cw.rxConstellation}
                       idealPoints={bitData.cw.idealConstellation}
@@ -1120,11 +1360,16 @@ export function NexusWorkbench() {
                       scheme={bitData.cw.scheme}
                     />
                   </div>
-                  <SpectrumCanvas
-                    frequencies={bitData.spectrum.frequencies}
-                    magnitudesDb={bitData.spectrum.magnitudesDb}
-                    bandwidthHz={bitData.spectrum.bandwidthHz}
-                  />
+
+                  <ToolDrawer title="Espectro de potencia Banda Base" hint="FFT">
+                    <div className="pt-2">
+                      <SpectrumCanvas
+                        frequencies={bitData.spectrum.frequencies}
+                        magnitudesDb={bitData.spectrum.magnitudesDb}
+                        bandwidthHz={bitData.spectrum.bandwidthHz}
+                      />
+                    </div>
+                  </ToolDrawer>
                 </>
               )}
             </section>
@@ -1136,59 +1381,58 @@ export function NexusWorkbench() {
           <AnalogRadioTab pyodideReady={pyStatus.status === 'ready'} onError={setErrorMsg} />
         )}
 
-        {/* Footer Discreto de Producto Abierto */}
-        <footer className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-6 text-xs text-zinc-500">
-          <p>
-            Project Image Scanner · Motor abierto Python + NumPy WebAssembly en cliente.
-          </p>
+        {/* Footer Minimalista */}
+        <footer className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border)] pt-6 text-xs text-[var(--text-secondary)]">
+          <p>Project Image Scanner · Motor abierto Python + NumPy WebAssembly en cliente.</p>
           <button
             type="button"
-            onClick={() => setSpecsOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-zinc-900/70 px-3.5 py-1.5 font-mono text-[11px] text-zinc-300 transition hover:border-white/25 hover:text-white"
+            onClick={() => specsDialogRef.current?.showModal()}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[var(--border)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
           >
-            <Cpu className="h-3.5 w-3.5 text-cyan-400" /> Especificaciones del Motor
+            <Cpu className="h-4 w-4 text-[var(--tx-color)]" aria-hidden="true" />
+            <span>Especificaciones del Motor</span>
           </button>
         </footer>
       </main>
 
-      {/* Modal Discreto de Especificaciones Técnicas */}
-      {specsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="specs-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
-        >
-          <div className="double-bezel-shell w-full max-w-lg">
-            <div className="double-bezel-core p-6">
-              <div className="flex items-center justify-between">
-                <h3 id="specs-title" className="text-base font-semibold text-white">
-                  Arquitectura y Créditos del Motor DSP
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setSpecsOpen(false)}
-                  aria-label="Cerrar especificaciones"
-                  className="rounded-full p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="mt-4 space-y-3 text-xs leading-relaxed text-zinc-300">
-                <p>
-                  <strong>Ejecución Client-Side:</strong> Python 3 + NumPy ejecutándose localmente en Web Worker vía Pyodide WebAssembly, con filtros Butterworth SOS bilineales y señal analítica de Hilbert escritos en NumPy puro (cero dependencias SciPy).
-                </p>
-                <p>
-                  <strong>Capacidades Integradas:</strong> FFT Radix-2, NQS/Aliasing, Cuantización PCM 1–16 bits, Companding μ-law, PackBits RLE, Huffman canónico, DCT 2D 8×8, Contenedor <code>.dspbin</code> CRC32, Modulación BB/AM/FM/ASK/FSK/BPSK/QPSK, Canal AWGN, Reconstrucción Sinc/ZOH y Auditoría BER/PSNR/Pearson.
-                </p>
-                <p className="border-t border-white/10 pt-3 font-mono text-[11px] text-zinc-400">
-                  Universidad Tecnológica de Pereira (UTP) · Comunicaciones I · Equipo: Camilo Ramírez, Ángel Gabriel Burbano, Luis Ospina y Mariano Orrego.
-                </p>
-              </div>
-            </div>
+      {/* Diálogo Modal Nativo <dialog closedby="any"> */}
+      <dialog
+        ref={specsDialogRef}
+        closedby="any"
+        aria-labelledby="specs-title"
+      >
+        <div className="p-6">
+          <div className="flex items-start justify-between gap-4 border-b border-[var(--border)] pb-3">
+            <h2
+              id="specs-title"
+              className="font-display text-base font-semibold text-[var(--text-primary)]"
+            >
+              Arquitectura y Créditos del Motor DSP
+            </h2>
+            <button
+              type="button"
+              onClick={() => specsDialogRef.current?.close()}
+              aria-label="Cerrar especificaciones"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mt-4 space-y-3 text-sm leading-relaxed text-[var(--text-secondary)]">
+            <p>
+              <strong className="font-semibold text-[var(--text-primary)]">Ejecución Client-Side:</strong>{' '}
+              Python 3 + NumPy ejecutándose localmente en Web Worker vía Pyodide WebAssembly, con filtros Butterworth SOS bilineales y señal analítica de Hilbert escritos en NumPy puro (cero dependencias SciPy).
+            </p>
+            <p>
+              <strong className="font-semibold text-[var(--text-primary)]">Capacidades Integradas:</strong>{' '}
+              FFT Radix-2, NQS/Aliasing, Cuantización PCM 1–16 bits, Companding μ-law, PackBits RLE, Huffman canónico, DCT 2D 8×8, Contenedor <code>.dspbin</code> CRC32, Modulación BB/AM/FM/ASK/FSK/BPSK/QPSK, Canal AWGN, Reconstrucción Sinc/ZOH y Auditoría BER/PSNR/Pearson.
+            </p>
+            <p className="border-t border-[var(--border)] pt-3 font-mono text-xs text-[var(--text-secondary)]">
+              Universidad Tecnológica de Pereira (UTP) · Comunicaciones I · Equipo: Camilo Ramírez, Ángel Gabriel Burbano, Luis Ospina y Mariano Orrego.
+            </p>
           </div>
         </div>
-      )}
+      </dialog>
     </div>
   );
 }
