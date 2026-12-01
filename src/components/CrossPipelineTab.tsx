@@ -117,6 +117,7 @@ export function CrossPipelineTab({
     width: number;
     height: number;
     label: string;
+    sourceUrl: string;
   } | null>(null);
   const [data, setData] = useState<CrossPipelineResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -141,6 +142,7 @@ export function CrossPipelineTab({
           width: dim,
           height: dim,
           label,
+          sourceUrl: url,
         });
       };
       img.src = url;
@@ -209,26 +211,13 @@ export function CrossPipelineTab({
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const dim = resolution;
-      const canvas = document.createElement('canvas');
-      canvas.width = dim;
-      canvas.height = dim;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0, dim, dim);
-      const imgData = ctx.getImageData(0, 0, dim, dim);
-      setUploadedImg({
-        pixels: Array.from(imgData.data),
-        width: dim,
-        height: dim,
-        label: file.name,
-      });
-      URL.revokeObjectURL(url);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        loadSampleFromUrl(reader.result, resolution, file.name);
+      }
     };
-    img.src = url;
+    reader.readAsDataURL(file);
   };
 
   const triggerDownload = (blob: Blob, filename: string) => {
@@ -395,8 +384,8 @@ export function CrossPipelineTab({
           title="Imagen base y compresión"
           hint={`${resolution}×${resolution} · ${codec}`}
         >
-          {!uploadedImg && (
-            <div className="grid grid-cols-2 gap-2">
+          <div className={uploadedImg ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
+            {!uploadedImg && (
               <div>
                 <label
                   htmlFor={patternId}
@@ -418,26 +407,32 @@ export function CrossPipelineTab({
                   <option value="gradient">Gradiente</option>
                 </select>
               </div>
-              <div>
-                <label
-                  htmlFor={resolutionId}
-                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  Resolución
-                </label>
-                <select
-                  id={resolutionId}
-                  value={resolution}
-                  onChange={(e) => setResolution(Number(e.target.value) as 24 | 32 | 48)}
-                  className="studio-input w-full px-2.5"
-                >
-                  <option value={24}>24 × 24 px</option>
-                  <option value={32}>32 × 32 px</option>
-                  <option value={48}>48 × 48 px</option>
-                </select>
-              </div>
+            )}
+            <div>
+              <label
+                htmlFor={resolutionId}
+                className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+              >
+                Resolución TX/RX
+              </label>
+              <select
+                id={resolutionId}
+                value={resolution}
+                onChange={(e) => {
+                  const nextRes = Number(e.target.value) as 24 | 32 | 48;
+                  setResolution(nextRes);
+                  if (uploadedImg) {
+                    loadSampleFromUrl(uploadedImg.sourceUrl, nextRes, uploadedImg.label);
+                  }
+                }}
+                className="studio-input w-full px-2.5"
+              >
+                <option value={24}>24 × 24 px</option>
+                <option value={32}>32 × 32 px</option>
+                <option value={48}>48 × 48 px</option>
+              </select>
             </div>
-          )}
+          </div>
 
           <div>
             <label
@@ -678,6 +673,9 @@ export function CrossPipelineTab({
               rightPixels={data.reconstructedPixels}
               width={data.width}
               height={data.height}
+              leftLabel={uploadedImg ? 'Original' : 'Original TX'}
+              rightLabel={`Reconstruida RX (${data.width}×${data.height})`}
+              leftSourceUrl={uploadedImg?.sourceUrl ?? null}
               rightCanvasRefExternal={reconCanvasRef}
             />
 

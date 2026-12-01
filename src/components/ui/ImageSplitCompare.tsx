@@ -10,6 +10,7 @@ interface ImageSplitCompareProps {
   height: number;
   leftLabel?: string;
   rightLabel?: string;
+  leftSourceUrl?: string | null;
   rightCanvasRefExternal?: React.RefObject<HTMLCanvasElement | null>;
 }
 
@@ -66,6 +67,7 @@ export function ImageSplitCompare({
   height,
   leftLabel = 'Original TX',
   rightLabel = 'Reconstruida RX',
+  leftSourceUrl = null,
   rightCanvasRefExternal,
 }: ImageSplitCompareProps) {
   const [splitPct, setSplitPct] = useState(50);
@@ -100,7 +102,7 @@ export function ImageSplitCompare({
         ctx.putImageData(img, 0, 0);
       }
     }
-  }, [leftPixels, rightPixels, width, height, ditherPreview, rightCanvasRef]);
+  }, [leftPixels, rightPixels, width, height, ditherPreview, leftSourceUrl, rightCanvasRef]);
 
   const updateFromClientX = (clientX: number) => {
     const el = containerRef.current;
@@ -173,19 +175,40 @@ export function ImageSplitCompare({
             ref={rightCanvasRef}
             className="absolute inset-0 h-full w-full [image-rendering:pixelated]"
           />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 top-2 rounded bg-[#09090b]/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#f4f4f5] backdrop-blur-xs"
+          >
+            {ditherPreview ? '1-Bit Dither' : rightLabel}
+          </span>
 
           <div
             className="absolute inset-0 overflow-hidden"
             style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
           >
-            <canvas
-              ref={leftCanvasRef}
-              className="h-full w-full [image-rendering:pixelated]"
-            />
+            {leftSourceUrl ? (
+              <img
+                src={leftSourceUrl}
+                alt=""
+                draggable={false}
+                className="h-full w-full object-fill"
+              />
+            ) : (
+              <canvas
+                ref={leftCanvasRef}
+                className="h-full w-full [image-rendering:pixelated]"
+              />
+            )}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2 top-2 rounded bg-[#09090b]/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#f4f4f5] backdrop-blur-xs"
+            >
+              {leftLabel}
+            </span>
           </div>
 
           <div
-            className="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-[var(--text-primary)]"
+            className="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-[#ff6b1a] shadow-[0_0_0_1px_rgba(9,9,11,0.45)]"
             style={{ left: `${splitPct}%` }}
           >
             <div className="absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-primary)] shadow-md">

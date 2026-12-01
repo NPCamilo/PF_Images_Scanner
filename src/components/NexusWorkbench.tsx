@@ -248,6 +248,7 @@ export function NexusWorkbench() {
     width: number;
     height: number;
     label: string;
+    sourceUrl: string;
   } | null>(null);
   const [imageData, setImageData] = useState<ImageScanResponse | null>(null);
 
@@ -479,6 +480,7 @@ export function NexusWorkbench() {
         width: dim,
         height: dim,
         label,
+        sourceUrl: url,
       });
     };
     img.src = url;
@@ -487,29 +489,34 @@ export function NexusWorkbench() {
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const maxDim = 96;
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const w = Math.max(8, Math.round(img.width * scale));
-      const h = Math.max(8, Math.round(img.height * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0, w, h);
-      const data = ctx.getImageData(0, 0, w, h);
-      setUploadedImg({
-        pixels: Array.from(data.data),
-        width: w,
-        height: h,
-        label: file.name,
-      });
-      URL.revokeObjectURL(url);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      const dataUrl = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 96;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(8, Math.round(img.width * scale));
+        const h = Math.max(8, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h);
+        setUploadedImg({
+          pixels: Array.from(data.data),
+          width: w,
+          height: h,
+          label: file.name,
+          sourceUrl: dataUrl,
+        });
+      };
+      img.src = dataUrl;
     };
-    img.src = url;
+    reader.readAsDataURL(file);
   };
 
   const handleExportWav = async () => {
@@ -1130,7 +1137,8 @@ export function NexusWorkbench() {
                       width={imageData.width}
                       height={imageData.height}
                       leftLabel="Original"
-                      rightLabel={`${imageData.metrics.codec}`}
+                      rightLabel={`Reconstruida (${imageData.metrics.codec})`}
+                      leftSourceUrl={uploadedImg?.sourceUrl ?? null}
                     />
                     <RedMaskPreview
                       pixels={imageData.redMaskPixels}
